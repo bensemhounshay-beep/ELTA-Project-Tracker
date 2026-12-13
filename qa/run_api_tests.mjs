@@ -1,14 +1,22 @@
 // QA API Tests — SiteTrack RLS & Permissions
 // Run: node qa/run_api_tests.mjs
+// Reads secrets from qa/credentials.json (gitignored, never commit real keys/passwords here)
 
-const SUPABASE_URL = "https://qfppskixggnkumdpgpgu.supabase.co"
-const ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InFmcHBza2l4Z2dua3VtZHBncGd1Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzYwNzU5MzgsImV4cCI6MjA5MTY1MTkzOH0.G8JT_PwpGPwP5CdJZY9F_WkRYS6nyvaLkMpMiGvVk_E"
-const SERVICE_ROLE = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InFmcHBza2l4Z2dua3VtZHBncGd1Iiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc3NjA3NTkzOCwiZXhwIjoyMDkxNjUxOTM4fQ.SXOt9mr_aOMF6ysGrwwYbO6DUhkoKYFTPV7CGW5fyOU"
+import { readFileSync } from 'fs'
+import { fileURLToPath } from 'url'
+import { dirname, join } from 'path'
+
+const __dirname = dirname(fileURLToPath(import.meta.url))
+const creds = JSON.parse(readFileSync(join(__dirname, 'credentials.json'), 'utf8'))
+
+const SUPABASE_URL = creds.supabase.url
+const ANON_KEY = creds.supabase.anon_key
+const SERVICE_ROLE = creds.supabase.service_role_key
 
 const USERS = {
-  worker:     { email: "qa_worker@test.local",     password: "QaWorker2024!",     id: "a5746a9a-97d5-4bf3-a311-476f50fb9f57" },
-  supervisor: { email: "qa_supervisor@test.local", password: "QaSupervisor2024!", id: "615a136c-2f80-4bc6-b122-7e256a7e8bb6" },
-  admin:      { email: "qa_admin@test.local",      password: "QaAdmin2024!",      id: "3531e89a-fee3-49f9-8c55-3397b2c82173" },
+  worker:     { email: creds.qa_users.worker.email,     password: creds.qa_users.worker.password,     id: creds.qa_users.worker.id },
+  supervisor: { email: creds.qa_users.supervisor.email, password: creds.qa_users.supervisor.password, id: creds.qa_users.supervisor.id },
+  admin:      { email: creds.qa_users.admin.email,      password: creds.qa_users.admin.password,      id: creds.qa_users.admin.id },
 }
 
 const results = []

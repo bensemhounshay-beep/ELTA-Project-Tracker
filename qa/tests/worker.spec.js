@@ -2,13 +2,19 @@
 // Tests worker dashboard, project visibility, and access restrictions
 
 import { test, expect } from '@playwright/test'
+import { readFileSync } from 'fs'
+import { fileURLToPath } from 'url'
+import { dirname, join } from 'path'
+
+const __dirname = dirname(fileURLToPath(import.meta.url))
+const creds = JSON.parse(readFileSync(join(__dirname, '..', 'credentials.json'), 'utf8'))
 
 const BASE_URL = 'https://sitetrack-amber.vercel.app'
 
 async function loginAsWorker(page) {
   await page.goto(BASE_URL + '/', { waitUntil: 'networkidle' })
-  await page.locator('input[type="text"], input:not([type="password"])').first().fill('qa_worker')
-  await page.locator('input[type="password"]').fill('QaWorker2024!')
+  await page.locator('input[type="text"], input:not([type="password"])').first().fill(creds.qa_users.worker.username)
+  await page.locator('input[type="password"]').fill(creds.qa_users.worker.password)
   await page.locator('button[type="submit"], form button').last().click()
   await page.waitForTimeout(3000)
   const url = page.url()
