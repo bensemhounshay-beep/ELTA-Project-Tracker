@@ -12,6 +12,9 @@ const creds = JSON.parse(readFileSync(join(__dirname, '..', 'credentials.json'),
 const BASE_URL = 'https://sitetrack-amber.vercel.app'
 
 // Login helper: uses username field (app uses get_email_by_username RPC)
+// Waits for the URL to actually leave "/" instead of a fixed delay, since the
+// full chain (RPC lookup -> auth -> profile fetch -> redirect) can take a
+// few seconds, especially against a cold Vercel/Supabase deployment.
 async function loginAs(page, username, password) {
   await page.goto(BASE_URL + '/', { waitUntil: 'networkidle' })
   // Fill username
@@ -20,8 +23,9 @@ async function loginAs(page, username, password) {
   await page.locator('input[type="password"]').fill(password)
   // Submit
   await page.locator('button[type="submit"], form button').last().click()
-  // Wait for navigation
-  await page.waitForTimeout(3000)
+  // Wait for navigation away from the login page (ignore timeout: callers assert on page.url())
+  await page.waitForURL(url => url.pathname !== '/', { timeout: 15000 }).catch(() => {})
+  await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => {})
 }
 
 async function logout(page) {
@@ -66,7 +70,10 @@ test('TC-AUTH-04: wrong password shows error message', async ({ page }) => {
   await page.locator('input[type="text"], input:not([type="password"])').first().fill('qa_admin')
   await page.locator('input[type="password"]').fill('WrongPassword999!')
   await page.locator('button[type="submit"], form button').last().click()
-  await page.waitForTimeout(3000)
+  // Wait for the auth request to resolve (error case: no navigation happens, so
+  // just give the error state time to render instead of guessing a fixed delay)
+  await page.waitForResponse(res => res.url().includes('/auth/v1/token'), { timeout: 15000 }).catch(() => {})
+  await page.waitForTimeout(500)
 
   // Should still be on login (no redirect)
   const url = page.url()
