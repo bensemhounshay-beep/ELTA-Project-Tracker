@@ -9,4 +9,5 @@ dev.log
 .env
 .env.*
 qa/credentials.json
+qa/users_list.txt
 .claude/settings.local.json
