@@ -2,7 +2,7 @@ import { defineConfig, devices } from '@playwright/test'
 
 export default defineConfig({
   testDir: './qa/tests',
-  timeout: 30000,
+  timeout: 45000,
   retries: 1,
   workers: 1, // Sequential to avoid session conflicts
   reporter: [['list'], ['json', { outputFile: 'qa/playwright_results.json' }]],

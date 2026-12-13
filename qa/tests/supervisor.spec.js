@@ -16,7 +16,10 @@ async function loginAsSupervisor(page) {
   await page.locator('input[type="text"], input:not([type="password"])').first().fill(creds.qa_users.supervisor.username)
   await page.locator('input[type="password"]').fill(creds.qa_users.supervisor.password)
   await page.locator('button[type="submit"], form button').last().click()
-  await page.waitForTimeout(3000)
+  // Wait for navigation away from the login page instead of a fixed delay,
+  // since the full auth+profile+data chain can take a few seconds.
+  await page.waitForURL(url => url.pathname !== '/', { timeout: 15000 }).catch(() => {})
+  await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => {})
   const url = page.url()
   console.log('Supervisor login URL:', url)
   return url.includes('/supervisor')
