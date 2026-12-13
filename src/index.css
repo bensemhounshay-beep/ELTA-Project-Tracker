@@ -1,0 +1,40 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Heebo — Latin subset (numbers, letters, punctuation) */
+@font-face { font-family: 'Heebo'; font-style: normal; font-weight: 400; font-display: block; src: url('/fonts/heebo-latin-400-normal.woff2') format('woff2'); unicode-range: U+0000-024F; }
+@font-face { font-family: 'Heebo'; font-style: normal; font-weight: 500; font-display: block; src: url('/fonts/heebo-latin-500-normal.woff2') format('woff2'); unicode-range: U+0000-024F; }
+@font-face { font-family: 'Heebo'; font-style: normal; font-weight: 600; font-display: block; src: url('/fonts/heebo-latin-600-normal.woff2') format('woff2'); unicode-range: U+0000-024F; }
+@font-face { font-family: 'Heebo'; font-style: normal; font-weight: 700; font-display: block; src: url('/fonts/heebo-latin-700-normal.woff2') format('woff2'); unicode-range: U+0000-024F; }
+
+/* Heebo — Hebrew subset */
+@font-face { font-family: 'Heebo'; font-style: normal; font-weight: 400; font-display: block; src: url('/fonts/heebo-hebrew-400-normal.woff2') format('woff2'); unicode-range: U+0590-05FF, U+FB1D-FB4F; }
+@font-face { font-family: 'Heebo'; font-style: normal; font-weight: 500; font-display: block; src: url('/fonts/heebo-hebrew-500-normal.woff2') format('woff2'); unicode-range: U+0590-05FF, U+FB1D-FB4F; }
+@font-face { font-family: 'Heebo'; font-style: normal; font-weight: 600; font-display: block; src: url('/fonts/heebo-hebrew-600-normal.woff2') format('woff2'); unicode-range: U+0590-05FF, U+FB1D-FB4F; }
+@font-face { font-family: 'Heebo'; font-style: normal; font-weight: 700; font-display: block; src: url('/fonts/heebo-hebrew-700-normal.woff2') format('woff2'); unicode-range: U+0590-05FF, U+FB1D-FB4F; }
+
+/* Barlow Condensed — Latin */
+@font-face { font-family: 'Barlow Condensed'; font-style: normal; font-weight: 600; font-display: block; src: url('/fonts/barlow-condensed-latin-600-normal.woff2') format('woff2'); unicode-range: U+0000-024F; }
+@font-face { font-family: 'Barlow Condensed'; font-style: normal; font-weight: 700; font-display: block; src: url('/fonts/barlow-condensed-latin-700-normal.woff2') format('woff2'); unicode-range: U+0000-024F; }
+
+*, *::before, *::after {
+  -webkit-tap-highlight-color: transparent;
+  box-sizing: border-box;
+}
+
+html, #root {
+  max-width: 100%;
+}
+
+body {
+  overflow-x: hidden;
+}
+
+body {
+  overscroll-behavior: none;
+}
+
+table {
+  width: 100%;
+}
