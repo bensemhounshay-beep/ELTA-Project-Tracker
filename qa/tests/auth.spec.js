@@ -2,6 +2,12 @@
 // Tests login flows, redirections, and access control for all roles
 
 import { test, expect } from '@playwright/test'
+import { readFileSync } from 'fs'
+import { fileURLToPath } from 'url'
+import { dirname, join } from 'path'
+
+const __dirname = dirname(fileURLToPath(import.meta.url))
+const creds = JSON.parse(readFileSync(join(__dirname, '..', 'credentials.json'), 'utf8'))
 
 const BASE_URL = 'https://sitetrack-amber.vercel.app'
 
@@ -32,7 +38,7 @@ async function logout(page) {
 
 // ─── Test 1: Admin login → redirects to /admin ─────────────────────────────
 test('TC-AUTH-01: admin login redirects to /admin', async ({ page }) => {
-  await loginAs(page, 'qa_admin', 'QaAdmin2024!')
+  await loginAs(page, creds.qa_users.admin.username, creds.qa_users.admin.password)
   const url = page.url()
   console.log('Admin redirect URL:', url)
   expect(url).toContain('/admin')
@@ -40,7 +46,7 @@ test('TC-AUTH-01: admin login redirects to /admin', async ({ page }) => {
 
 // ─── Test 2: Supervisor login → redirects to /supervisor ──────────────────
 test('TC-AUTH-02: supervisor login redirects to /supervisor', async ({ page }) => {
-  await loginAs(page, 'qa_supervisor', 'QaSupervisor2024!')
+  await loginAs(page, creds.qa_users.supervisor.username, creds.qa_users.supervisor.password)
   const url = page.url()
   console.log('Supervisor redirect URL:', url)
   expect(url).toContain('/supervisor')
@@ -48,7 +54,7 @@ test('TC-AUTH-02: supervisor login redirects to /supervisor', async ({ page }) =
 
 // ─── Test 3: Worker login → redirects to /worker ──────────────────────────
 test('TC-AUTH-03: worker login redirects to /worker', async ({ page }) => {
-  await loginAs(page, 'qa_worker', 'QaWorker2024!')
+  await loginAs(page, creds.qa_users.worker.username, creds.qa_users.worker.password)
   const url = page.url()
   console.log('Worker redirect URL:', url)
   expect(url).toContain('/worker')

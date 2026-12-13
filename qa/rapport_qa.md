@@ -49,11 +49,12 @@
 
 | Utilisateur | Email | Mot de passe | Rôle | UUID |
 |-------------|-------|-------------|------|------|
-| qa_admin | qa_admin@test.local | QaAdmin2024! | admin | 3531e89a-fee3-49f9-8c55-3397b2c82173 |
-| qa_supervisor | qa_supervisor@test.local | QaSupervisor2024! | supervisor | 615a136c-2f80-4bc6-b122-7e256a7e8bb6 |
-| qa_worker | qa_worker@test.local | QaWorker2024! | worker | a5746a9a-97d5-4bf3-a311-476f50fb9f57 |
+| qa_admin | qa_admin@test.local | *(voir qa/credentials.json, local uniquement)* | admin | 3531e89a-fee3-49f9-8c55-3397b2c82173 |
+| qa_supervisor | qa_supervisor@test.local | *(voir qa/credentials.json, local uniquement)* | supervisor | 615a136c-2f80-4bc6-b122-7e256a7e8bb6 |
+| qa_worker | qa_worker@test.local | *(voir qa/credentials.json, local uniquement)* | worker | a5746a9a-97d5-4bf3-a311-476f50fb9f57 |
 
 > Note : Les profils ont été créés automatiquement par un trigger Supabase lors de la création des comptes auth, puis les rôles ont été mis à jour via la Management API.
+> Les mots de passe ne sont plus stockés dans ce dépôt (public) — voir le fichier `qa/credentials.json`, qui est gitignored.
 
 ---
 
@@ -168,7 +169,7 @@
 **Description :** La RLS sur la table `timesheets` bloque les `INSERT` par le rôle `supervisor`. En production, les superviseurs doivent pouvoir créer/corriger des timesheets pour leurs ouvriers. Actuellement, seuls les `workers` (pour eux-mêmes) et les `admin` peuvent insérer.
 
 **Étapes de reproduction :**
-1. S'authentifier avec `qa_supervisor@test.local` / `QaSupervisor2024!`
+1. S'authentifier avec `qa_supervisor@test.local` (mot de passe dans `qa/credentials.json`, local)
 2. Tenter un `POST /rest/v1/timesheets` avec un `worker_id` valide
 3. Résultat : `403 Forbidden — "new row violates row-level security policy for table timesheets"`
 
