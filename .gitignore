@@ -1,0 +1,12 @@
+.vercel
+node_modules
+dist
+test-results
+playwright-report
+dev.log
+
+# secrets - never commit
+.env
+.env.*
+qa/credentials.json
+.claude/settings.local.json
