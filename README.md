@@ -1,4 +1,8 @@
-# SiteTrack
+<p align="center">
+  <img src="public/logo.jfif" alt="IAI ELTA" width="220" />
+</p>
+
+# ELTA Project Tracker
 
 SiteTrack is a field workforce time-tracking app for **ELTA**. It lets field workers clock in and out of job sites using GPS, and gives supervisors and admins the tools to manage projects, teams, and timesheets.
 
