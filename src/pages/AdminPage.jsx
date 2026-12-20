@@ -2048,7 +2048,8 @@ function HolidaysTab() {
   const [rows, setRows] = useState([])
   const [loading, setLoading] = useState(true)
   const [suggestions, setSuggestions] = useState([])
-  const [newDate, setNewDate] = useState(localToday())
+  const [newDateFrom, setNewDateFrom] = useState(localToday())
+  const [newDateTo, setNewDateTo] = useState(localToday())
   const [newLabel, setNewLabel] = useState('')
   const [saving, setSaving] = useState(false)
   const locale = { he: 'he-IL', en: 'en-US', ru: 'ru-RU' }[lang] || 'en-US'
@@ -2067,10 +2068,30 @@ function HolidaysTab() {
 
   useEffect(() => { load() }, [load])
 
+  function datesInRange(from, to) {
+    const start = from <= to ? from : to
+    const end   = from <= to ? to : from
+    const dates = []
+    let cur = new Date(start + 'T00:00')
+    const last = new Date(end + 'T00:00')
+    while (cur <= last) {
+      dates.push(`${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, '0')}-${String(cur.getDate()).padStart(2, '0')}`)
+      cur.setDate(cur.getDate() + 1)
+    }
+    return dates
+  }
+
+  // `date` can be a single day or a { from, to } range — a company holiday
+  // (e.g. Sukkot week) is usually several consecutive days, not added one by one.
   async function handleAdd(date, label) {
-    if (!date || !label?.trim()) return
+    if (!label?.trim()) return
+    const dates = typeof date === 'string' ? [date] : datesInRange(date.from, date.to)
+    if (dates.length === 0) return
     setSaving(true)
-    await supabase.from('holidays').upsert({ date, label: label.trim() }, { onConflict: 'date' })
+    await supabase.from('holidays').upsert(
+      dates.map(d => ({ date: d, label: label.trim() })),
+      { onConflict: 'date' }
+    )
     setNewLabel('')
     setSaving(false)
     load()
@@ -2099,17 +2120,21 @@ function HolidaysTab() {
         </select>
       </div>
 
-      {/* Add manually */}
+      {/* Add manually — a range of consecutive days (e.g. a whole holiday week), not one by one */}
       <div style={{ background: C.surface, border: `1px solid ${C.border}`, borderRadius: 10, padding: 16, display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-end' }}>
         <div style={{ width: 160 }}>
-          <label style={labelStyle}>{t('holidays.date')}</label>
-          <DatePicker value={newDate} onChange={setNewDate} />
+          <label style={labelStyle}>{t('ts.from')}</label>
+          <DatePicker value={newDateFrom} onChange={v => { setNewDateFrom(v); if (newDateTo < v) setNewDateTo(v) }} />
+        </div>
+        <div style={{ width: 160 }}>
+          <label style={labelStyle}>{t('ts.to')}</label>
+          <DatePicker value={newDateTo} onChange={v => { setNewDateTo(v); if (v < newDateFrom) setNewDateFrom(v) }} />
         </div>
         <div style={{ flex: 1, minWidth: 180 }}>
           <label style={labelStyle}>{t('holidays.label')}</label>
           <input value={newLabel} onChange={e => setNewLabel(e.target.value)} placeholder={t('holidays.labelPlaceholder')} style={inputStyle} />
         </div>
-        <PrimaryBtn onClick={() => handleAdd(newDate, newLabel)} disabled={saving || !newLabel.trim()}>{t('common.add')}</PrimaryBtn>
+        <PrimaryBtn onClick={() => handleAdd({ from: newDateFrom, to: newDateTo }, newLabel)} disabled={saving || !newLabel.trim()}>{t('common.add')}</PrimaryBtn>
       </div>
 
       {loading ? <Spinner /> : (
