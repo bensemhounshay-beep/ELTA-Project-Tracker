@@ -4,6 +4,9 @@ import { useLanguage } from '../context/LanguageContext'
 import { supabase } from '../lib/supabase'
 import { checkGeofence } from '../lib/geofence'
 import LanguageSelector from '../components/LanguageSelector'
+import { DualLineChart, SegmentedToggle } from '../components/TargetChart'
+import HolidaysListModal from '../components/HolidaysListModal'
+import { fetchConfirmedHolidays, fetchWorkerExceptions, effectiveHolidaysForWorker, countWorkingDays, HOURS_PER_WORKDAY } from '../lib/holidays'
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -634,6 +637,134 @@ function SwitchProjectModal({ currentProjectName, newProjectName, onConfirm, onC
   )
 }
 
+// ── My target vs actual chart modal ─────────────────────────────────────────
+
+function MyChartModal({ workerId, onClose }) {
+  const { t, dir, lang } = useLanguage()
+  const [viewMode, setViewMode] = useState('month')
+  const [holidays, setHolidays] = useState(new Set())
+  const [monthSheets, setMonthSheets] = useState(null)
+  const [yearSheets, setYearSheets] = useState(null)
+  const [loadingYear, setLoadingYear] = useState(false)
+
+  const nowD = new Date()
+  const kpiYear = nowD.getFullYear()
+  const kpiMonth = nowD.getMonth()
+  const locale = { he: 'he-IL', en: 'en-US', ru: 'ru-RU' }[lang] || 'en-US'
+
+  useEffect(() => {
+    Promise.all([fetchConfirmedHolidays(kpiYear), fetchWorkerExceptions([workerId], kpiYear)])
+      .then(([h, exceptions]) => setHolidays(effectiveHolidaysForWorker(h, exceptions[workerId])))
+  }, [kpiYear, workerId])
+
+  useEffect(() => {
+    const monthStart = `${kpiYear}-${String(kpiMonth + 1).padStart(2, '0')}-01`
+    supabase.from('timesheets')
+      .select('date,check_in,check_out')
+      .eq('worker_id', workerId)
+      .gte('date', monthStart)
+      .not('check_in', 'is', null)
+      .not('check_out', 'is', null)
+      .then(({ data }) => setMonthSheets(data || []))
+  }, [workerId, kpiYear, kpiMonth])
+
+  useEffect(() => {
+    if (viewMode !== 'year' || yearSheets != null) return
+    let cancelled = false
+    setLoadingYear(true)
+    supabase.from('timesheets')
+      .select('date,check_in,check_out')
+      .eq('worker_id', workerId)
+      .gte('date', `${kpiYear}-01-01`)
+      .lte('date', `${kpiYear}-12-31`)
+      .not('check_in', 'is', null)
+      .not('check_out', 'is', null)
+      .then(({ data }) => {
+        if (cancelled) return
+        setYearSheets(data || [])
+        setLoadingYear(false)
+      })
+    return () => { cancelled = true }
+  }, [viewMode, workerId, kpiYear, yearSheets])
+
+  const daysInMonth = new Date(kpiYear, kpiMonth + 1, 0).getDate()
+  const actualByDay = {}
+  ;(monthSheets || []).forEach(s => {
+    if (!s.check_out) return
+    const hours = (new Date(s.check_out).getTime() - new Date(s.check_in).getTime()) / 3600000
+    if (hours > 12) return
+    const day = s.date ? parseInt(s.date.slice(8, 10), 10) : new Date(s.check_in).getDate()
+    actualByDay[day] = (actualByDay[day] || 0) + hours
+  })
+  const monthlySeries = []
+  for (let d = 1; d <= daysInMonth; d++) {
+    const dow = new Date(kpiYear, kpiMonth, d).getDay()
+    const dateStr = `${kpiYear}-${String(kpiMonth + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`
+    const isWorkingDay = dow < 5 && !holidays.has(dateStr)
+    const dateObj = new Date(kpiYear, kpiMonth, d)
+    monthlySeries.push({
+      label: `${d}/${kpiMonth + 1}`,
+      fullLabel: new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'long' }).format(dateObj),
+      target: isWorkingDay ? HOURS_PER_WORKDAY : 0,
+      actual: actualByDay[d] || 0,
+    })
+  }
+
+  let yearlySeries = []
+  if (yearSheets) {
+    const actualByMonth = {}
+    yearSheets.forEach(s => {
+      if (!s.check_out) return
+      const hours = (new Date(s.check_out).getTime() - new Date(s.check_in).getTime()) / 3600000
+      if (hours > 12) return
+      const m = s.date ? parseInt(s.date.slice(5, 7), 10) - 1 : new Date(s.check_in).getMonth()
+      actualByMonth[m] = (actualByMonth[m] || 0) + hours
+    })
+    for (let m = 0; m < 12; m++) {
+      const workDays = countWorkingDays(kpiYear, m, null, holidays)
+      const dateObj = new Date(kpiYear, m, 1)
+      yearlySeries.push({
+        label: new Intl.DateTimeFormat(locale, { month: 'short' }).format(dateObj),
+        fullLabel: new Intl.DateTimeFormat(locale, { month: 'long', year: 'numeric' }).format(dateObj),
+        target: workDays * HOURS_PER_WORKDAY,
+        actual: actualByMonth[m] || 0,
+      })
+    }
+  }
+
+  const series = viewMode === 'year' ? yearlySeries : monthlySeries
+  const unitLabel = viewMode === 'year' ? t('chart.perMonth') : t('chart.perDay')
+
+  return (
+    <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.55)', backdropFilter: 'blur(5px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 50, padding: 16 }}>
+      <div dir={dir} style={{ background: C.surface, border: `1px solid ${C.border}`, borderRadius: 18, width: '100%', maxWidth: 640, maxHeight: '87vh', overflowY: 'auto', display: 'flex', flexDirection: 'column', boxShadow: '0 16px 48px rgba(0,0,0,0.18), 0 2px 8px rgba(0,0,0,0.08)', animation: 'stModalIn 0.25s cubic-bezier(0.22,1,0.36,1) both' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '18px 22px', borderBottom: `1px solid ${C.border}`, flexShrink: 0 }}>
+          <p style={{ fontSize: 16, fontWeight: 700, color: C.textPrimary, letterSpacing: '-0.01em' }}>{t('chart.title')}</p>
+          <button onClick={onClose} style={{ background: 'none', border: 'none', cursor: 'pointer', color: C.textDim, display: 'flex', padding: 6, borderRadius: 8, transition: 'background 0.15s, color 0.15s' }}
+            onMouseEnter={e => { e.currentTarget.style.color = C.textPrimary; e.currentTarget.style.background = C.bg }}
+            onMouseLeave={e => { e.currentTarget.style.color = C.textDim; e.currentTarget.style.background = 'transparent' }}>
+            <svg width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24"><path d="M6 18L18 6M6 6l12 12" /></svg>
+          </button>
+        </div>
+        <div style={{ padding: '16px 22px' }}>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 12 }}>
+            <SegmentedToggle
+              value={viewMode}
+              onChange={setViewMode}
+              options={[{ value: 'month', label: t('chart.monthly') }, { value: 'year', label: t('chart.yearly') }]}
+            />
+          </div>
+          {viewMode === 'year' && loadingYear ? (
+            <p style={{ padding: '24px 0', textAlign: 'center', color: C.textDim, fontSize: 13 }}>{t('chart.loading')}</p>
+          ) : (
+            <DualLineChart series={series} unitLabel={unitLabel} viewKey={viewMode} />
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
 // ── Main Page ────────────────────────────────────────────────────────────────
 
 export default function WorkerPage() {
@@ -651,6 +782,8 @@ export default function WorkerPage() {
   const [codePickerProject, setCodePickerProject] = useState(null)
   const [switchData, setSwitchData] = useState(null)
   const [codeSwitchData, setCodeSwitchData] = useState(null) // { session, project, newCode }
+  const [showChart, setShowChart] = useState(false)
+  const [showHolidays, setShowHolidays] = useState(false)
   const watchId = useRef(null)
 
   useEffect(() => { window.scrollTo(0, 0) }, [])
@@ -1010,6 +1143,12 @@ export default function WorkerPage() {
         />
       )}
 
+      {showChart && (
+        <MyChartModal workerId={profile.id} onClose={() => setShowChart(false)} />
+      )}
+
+      {showHolidays && <HolidaysListModal onClose={() => setShowHolidays(false)} />}
+
       {/* ── Header ── */}
       <div style={{
         position: 'sticky', top: 0, zIndex: 10,
@@ -1056,11 +1195,39 @@ export default function WorkerPage() {
       <div style={{ maxWidth: 640, margin: '0 auto', padding: '20px 16px 48px' }}>
 
         {/* Greeting */}
-        <div style={{ marginBottom: 20 }}>
-          <p style={{ fontSize: 13, color: C.textDim }}>{dateStr}</p>
-          <h1 style={{ fontSize: 22, fontWeight: 700, color: C.textPrimary, marginTop: 2 }}>
-            {t('worker.greeting')} {profile?.firstname}
-          </h1>
+        <div style={{ marginBottom: 20, display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+          <div>
+            <p style={{ fontSize: 13, color: C.textDim }}>{dateStr}</p>
+            <h1 style={{ fontSize: 22, fontWeight: 700, color: C.textPrimary, marginTop: 2 }}>
+              {t('worker.greeting')} {profile?.firstname}
+            </h1>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <button
+              onClick={() => setShowHolidays(true)}
+              style={{
+                display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontFamily: 'inherit',
+                background: 'none', border: `1px solid ${C.border}`, color: C.textMuted,
+                borderRadius: 999, padding: '7px 13px', minHeight: 36, fontSize: 12.5, fontWeight: 600,
+                transition: 'border-color 0.15s, color 0.15s',
+              }}
+            >
+              <svg width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24"><path d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" /></svg>
+              {t('holidays.title')}
+            </button>
+            <button
+              onClick={() => setShowChart(true)}
+              style={{
+                display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontFamily: 'inherit',
+                background: 'oklch(0.93 0.04 250)', border: '1px solid oklch(0.78 0.10 250)', color: C.accent,
+                borderRadius: 999, padding: '7px 13px', minHeight: 36, fontSize: 12.5, fontWeight: 600,
+                transition: 'background 0.15s',
+              }}
+            >
+              <svg width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24"><path d="M3 3v18h18M7 14l4-4 3 3 5-6" /></svg>
+              {t('chart.viewPresenceChart')}
+            </button>
+          </div>
         </div>
 
         {/* GPS Banner */}

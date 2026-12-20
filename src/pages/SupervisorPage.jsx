@@ -5,9 +5,11 @@ import { supabase } from '../lib/supabase'
 import ExcelJS from 'exceljs'
 import AppLayout from '../components/AppLayout'
 import { useIsMobile } from '../lib/hooks'
-import { getIsraeliHolidays, countWorkingDays, workingDaysKey } from '../lib/holidays'
+import { fetchConfirmedHolidays, fetchWorkerExceptions, effectiveHolidaysForWorker, countWorkingDays, workingDaysKey, monthlyTargetKey, HOURS_PER_WORKDAY } from '../lib/holidays'
 import { renderTeamKpiChartPNG } from '../lib/kpiChart'
 import DatePicker from '../components/DatePicker'
+import { DualLineChart, SegmentedToggle } from '../components/TargetChart'
+import HolidaysListModal from '../components/HolidaysListModal'
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -23,6 +25,16 @@ function addDays(dateStr, n) {
 }
 function firstOfMonth(y, m) { return `${y}-${String(m).padStart(2, '0')}-01` }
 function lastOfMonth(y, m) { return new Date(y, m, 0).toISOString().slice(0, 10) }
+// `type="number"` renders with a locale decimal separator (comma on a French/Hebrew
+// OS) and there's no way to force it to "." — so decimal fields use type="text"
+// with this sanitizer instead: strips everything but digits/dot and always
+// normalizes a typed "," to ".".
+function sanitizeDecimalInput(raw) {
+  let v = raw.replace(/,/g, '.').replace(/[^0-9.]/g, '')
+  const dot = v.indexOf('.')
+  if (dot !== -1) v = v.slice(0, dot + 1) + v.slice(dot + 1).replace(/\./g, '')
+  return v
+}
 function formatTime(ts) {
   if (!ts) return '—'
   return new Date(ts).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
@@ -673,26 +685,314 @@ function MonthCalendar({ rows, workers, projects, onEdit, onAdd }) {
   )
 }
 
+// ── WORKER DETAIL MODAL ──────────────────────────────────────────────────────
+
+function WorkerDetailModal({ worker, onClose, todayArrivals, monthlySheets, holidays, exceptionDates, onExceptionsChanged, kpiYear, kpiMonth, projects, now }) {
+  const { t, dir, lang } = useLanguage()
+  const [viewMode, setViewMode] = useState('month')
+  const [yearSheets, setYearSheets] = useState(null)
+  const [loadingYear, setLoadingYear] = useState(false)
+  const locale = { he: 'he-IL', en: 'en-US', ru: 'ru-RU' }[lang] || 'en-US'
+  const effHolidays = effectiveHolidaysForWorker(holidays, exceptionDates)
+
+  // Exception days (worker authorized to work through a holiday) — full rows
+  // with a note, fetched separately from the parent's lightweight date Set.
+  const [exceptions, setExceptions] = useState([])
+  const [newExDate, setNewExDate] = useState(localToday())
+  const [newExNote, setNewExNote] = useState('')
+  const [savingEx, setSavingEx] = useState(false)
+
+  const loadExceptions = useCallback(() => {
+    supabase.from('worker_holiday_exceptions')
+      .select('id,date,note')
+      .eq('worker_id', worker.id)
+      .gte('date', `${kpiYear}-01-01`)
+      .lte('date', `${kpiYear}-12-31`)
+      .order('date', { ascending: true })
+      .then(({ data }) => setExceptions(data || []))
+  }, [worker.id, kpiYear])
+
+  useEffect(() => { loadExceptions() }, [loadExceptions])
+
+  async function handleAddException() {
+    if (!newExDate) return
+    setSavingEx(true)
+    await supabase.from('worker_holiday_exceptions').upsert(
+      { worker_id: worker.id, date: newExDate, note: newExNote.trim() || null },
+      { onConflict: 'worker_id,date' }
+    )
+    setNewExNote('')
+    setSavingEx(false)
+    loadExceptions()
+    onExceptionsChanged?.()
+  }
+
+  async function handleRemoveException(id) {
+    await supabase.from('worker_holiday_exceptions').delete().eq('id', id)
+    loadExceptions()
+    onExceptionsChanged?.()
+  }
+
+  useEffect(() => {
+    if (viewMode !== 'year' || yearSheets != null) return
+    let cancelled = false
+    setLoadingYear(true)
+    supabase.from('timesheets')
+      .select('date,check_in,check_out')
+      .eq('worker_id', worker.id)
+      .gte('date', `${kpiYear}-01-01`)
+      .lte('date', `${kpiYear}-12-31`)
+      .not('check_in', 'is', null)
+      .not('check_out', 'is', null)
+      .then(({ data }) => {
+        if (cancelled) return
+        setYearSheets(data || [])
+        setLoadingYear(false)
+      })
+    return () => { cancelled = true }
+  }, [viewMode, worker.id, kpiYear, yearSheets])
+
+  const workerSessions = todayArrivals.filter(s => s.worker_id === worker.id)
+  let totalMs = 0
+  workerSessions.forEach(s => {
+    const out = s.check_out ? new Date(s.check_out).getTime() : now
+    totalMs += out - new Date(s.check_in).getTime()
+  })
+
+  // Monthly (daily granularity) series — axis label is a short date, tooltip/table get the full date
+  const daysInMonth = new Date(kpiYear, kpiMonth + 1, 0).getDate()
+  const actualByDay = {}
+  monthlySheets.forEach(s => {
+    if (s.worker_id !== worker.id || !s.check_out) return
+    const hours = (new Date(s.check_out).getTime() - new Date(s.check_in).getTime()) / 3600000
+    if (hours > 12) return
+    const day = s.date ? parseInt(s.date.slice(8, 10), 10) : new Date(s.check_in).getDate()
+    actualByDay[day] = (actualByDay[day] || 0) + hours
+  })
+  const monthlySeries = []
+  for (let d = 1; d <= daysInMonth; d++) {
+    const dow = new Date(kpiYear, kpiMonth, d).getDay()
+    const dateStr = `${kpiYear}-${String(kpiMonth + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`
+    const isWorkingDay = dow < 5 && !effHolidays.has(dateStr)
+    const dateObj = new Date(kpiYear, kpiMonth, d)
+    monthlySeries.push({
+      label: `${d}/${kpiMonth + 1}`,
+      fullLabel: new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'long' }).format(dateObj),
+      target: isWorkingDay ? HOURS_PER_WORKDAY : 0,
+      actual: actualByDay[d] || 0,
+    })
+  }
+
+  // Yearly (monthly granularity) series
+  let yearlySeries = []
+  if (yearSheets) {
+    const actualByMonth = {}
+    yearSheets.forEach(s => {
+      if (!s.check_out) return
+      const hours = (new Date(s.check_out).getTime() - new Date(s.check_in).getTime()) / 3600000
+      if (hours > 12) return
+      const m = s.date ? parseInt(s.date.slice(5, 7), 10) - 1 : new Date(s.check_in).getMonth()
+      actualByMonth[m] = (actualByMonth[m] || 0) + hours
+    })
+    for (let m = 0; m < 12; m++) {
+      const workDays = countWorkingDays(kpiYear, m, null, effHolidays)
+      const dateObj = new Date(kpiYear, m, 1)
+      yearlySeries.push({
+        label: new Intl.DateTimeFormat(locale, { month: 'short' }).format(dateObj),
+        fullLabel: new Intl.DateTimeFormat(locale, { month: 'long', year: 'numeric' }).format(dateObj),
+        target: workDays * HOURS_PER_WORKDAY,
+        actual: actualByMonth[m] || 0,
+      })
+    }
+  }
+
+  const series = viewMode === 'year' ? yearlySeries : monthlySeries
+  const unitLabel = viewMode === 'year' ? t('chart.perMonth') : t('chart.perDay')
+
+  return (
+    <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.55)', backdropFilter: 'blur(5px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 50, padding: 16 }}>
+      <div dir={dir} style={{ background: C.surface, border: `1px solid ${C.border}`, borderRadius: 18, width: '100%', maxWidth: 660, maxHeight: '87vh', display: 'flex', flexDirection: 'column', boxShadow: '0 16px 48px rgba(0,0,0,0.18), 0 2px 8px rgba(0,0,0,0.08)', animation: 'stModalIn 0.25s cubic-bezier(0.22,1,0.36,1) both' }}>
+        {/* Header */}
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '18px 22px', borderBottom: `1px solid ${C.border}`, flexShrink: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <div style={{ width: 38, height: 38, borderRadius: '50%', background: C.accentBg, border: `1px solid ${C.accentBorder}`, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+              <span style={{ fontSize: 14, fontWeight: 700, color: C.accent }}>{(worker.firstname?.[0] || '') + (worker.name?.[0] || '')}</span>
+            </div>
+            <div>
+              <p style={{ fontSize: 16, fontWeight: 700, color: C.textPrimary, letterSpacing: '-0.01em' }}>{worker.firstname} {worker.name}</p>
+              <p style={{ fontSize: 12, color: C.textDim, marginTop: 1 }}>{t('dash.workerDetail')}</p>
+            </div>
+          </div>
+          <button onClick={onClose} style={{ background: 'none', border: 'none', cursor: 'pointer', color: C.textDim, display: 'flex', padding: 6, borderRadius: 8, transition: 'background 0.15s, color 0.15s' }}
+            onMouseEnter={e => { e.currentTarget.style.color = C.textPrimary; e.currentTarget.style.background = C.bg }}
+            onMouseLeave={e => { e.currentTarget.style.color = C.textDim; e.currentTarget.style.background = 'transparent' }}>
+            <svg width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24"><path d="M6 18L18 6M6 6l12 12" /></svg>
+          </button>
+        </div>
+        {/* Target vs actual chart */}
+        <div style={{ padding: '16px 22px', borderBottom: `1px solid ${C.border}`, flexShrink: 0 }}>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 12 }}>
+            <SegmentedToggle
+              value={viewMode}
+              onChange={setViewMode}
+              options={[{ value: 'month', label: t('chart.monthly') }, { value: 'year', label: t('chart.yearly') }]}
+            />
+          </div>
+          {viewMode === 'year' && loadingYear ? (
+            <p style={{ padding: '24px 0', textAlign: 'center', color: C.textDim, fontSize: 13 }}>{t('chart.loading')}</p>
+          ) : (
+            <DualLineChart series={series} unitLabel={unitLabel} viewKey={viewMode} />
+          )}
+        </div>
+        {/* Holiday work exceptions — this worker is authorized to work through a given holiday */}
+        <div style={{ padding: '14px 22px', borderBottom: `1px solid ${C.border}`, flexShrink: 0 }}>
+          <p style={{ fontSize: 12.5, fontWeight: 600, color: C.textPrimary, marginBottom: 2 }}>{t('exceptions.title')}</p>
+          <p style={{ fontSize: 11, color: C.textDim, marginBottom: 10, lineHeight: 1.4 }}>{t('exceptions.hint')}</p>
+
+          {exceptions.length > 0 ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 10 }}>
+              {exceptions.map(ex => (
+                <div key={ex.id} style={{ display: 'flex', alignItems: 'center', gap: 8, background: C.bg, border: `1px solid ${C.border}`, borderRadius: 8, padding: '6px 10px' }}>
+                  <span style={{ fontSize: 12, fontFamily: 'ui-monospace, monospace', color: C.textPrimary, fontWeight: 600 }}>
+                    {new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'short', year: 'numeric' }).format(new Date(ex.date + 'T00:00'))}
+                  </span>
+                  {ex.note && <span style={{ fontSize: 12, color: C.textMuted, flex: 1 }}>{ex.note}</span>}
+                  <button onClick={() => handleRemoveException(ex.id)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: C.textDim, display: 'flex', padding: 2, marginInlineStart: 'auto' }}
+                    onMouseEnter={e => e.currentTarget.style.color = C.danger}
+                    onMouseLeave={e => e.currentTarget.style.color = C.textDim}>
+                    <svg width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24"><path d="M6 18L18 6M6 6l12 12" /></svg>
+                  </button>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p style={{ fontSize: 12, color: C.textDim, marginBottom: 10 }}>{t('exceptions.empty')}</p>
+          )}
+
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <div style={{ width: 150 }}>
+              <DatePicker value={newExDate} onChange={setNewExDate} />
+            </div>
+            <input
+              value={newExNote}
+              onChange={e => setNewExNote(e.target.value)}
+              placeholder={t('exceptions.notePlaceholder')}
+              style={{ flex: 1, minWidth: 120, padding: '8px 10px', borderRadius: 7, border: `1px solid ${C.border}`, background: C.bg, color: C.textPrimary, fontFamily: 'inherit', fontSize: 13, outline: 'none' }}
+            />
+            <button
+              onClick={handleAddException}
+              disabled={savingEx}
+              style={{ background: C.accent, color: '#fff', border: 'none', borderRadius: 7, padding: '8px 16px', fontSize: 13, fontWeight: 600, cursor: savingEx ? 'default' : 'pointer', opacity: savingEx ? 0.6 : 1, fontFamily: 'inherit' }}
+            >{t('common.add')}</button>
+          </div>
+        </div>
+        {/* Sessions table */}
+        <div style={{ overflowY: 'auto', flex: 1 }}>
+          {workerSessions.length === 0 ? (
+            <p style={{ padding: '32px 20px', textAlign: 'center', color: C.textDim, fontSize: 14 }}>{t('dash.noTodayArrivals')}</p>
+          ) : (
+            <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+              <thead style={{ position: 'sticky', top: 0, background: C.surface, zIndex: 1 }}>
+                <tr>
+                  {[t('table.project'), t('projTab.activityCode'), t('table.checkin'), t('table.checkout'), t('table.duration')].map(h => (
+                    <th key={h} style={thStyle}>{h}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {workerSessions.map(s => {
+                  const proj = projects.find(p => p.id === s.project_id)
+                  const isOngoing = !s.check_out
+                  const durMs = (isOngoing ? now : new Date(s.check_out).getTime()) - new Date(s.check_in).getTime()
+                  return (
+                    <tr key={s.id}>
+                      <td style={{ ...tdStyle, borderTop: `1px solid ${C.border}`, fontWeight: 500 }}>{proj?.name || '—'}</td>
+                      <td style={{ ...tdStyle, borderTop: `1px solid ${C.border}`, fontFamily: 'ui-monospace, monospace', fontSize: 12, color: C.accent }}>{s.project_codes?.code || '—'}</td>
+                      <td style={{ ...tdStyle, borderTop: `1px solid ${C.border}`, fontFamily: 'ui-monospace, monospace', color: C.textMuted }}>{formatTime(s.check_in)}</td>
+                      <td style={{ ...tdStyle, borderTop: `1px solid ${C.border}`, fontFamily: 'ui-monospace, monospace', color: isOngoing ? C.greenText : C.textMuted }}>
+                        {isOngoing ? <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}><span style={{ width: 6, height: 6, borderRadius: '50%', background: C.greenDot, animation: 'pulse 1.5s infinite' }} />{t('dash.ongoing')}</span> : formatTime(s.check_out)}
+                      </td>
+                      <td style={{ ...tdStyle, borderTop: `1px solid ${C.border}`, fontFamily: 'ui-monospace, monospace', color: C.accent }}>{formatElapsed(durMs)}</td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          )}
+        </div>
+        {/* Total */}
+        {workerSessions.length > 0 && (
+          <div style={{ borderTop: `1px solid ${C.border}`, padding: '12px 20px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexShrink: 0 }}>
+            <span style={{ fontSize: 13, fontWeight: 600, color: C.textMuted }}>{t('dash.totalTime')}</span>
+            <span style={{ fontFamily: 'ui-monospace, monospace', fontSize: 15, fontWeight: 700, color: C.accent }}>{formatElapsed(totalMs)}</span>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+// ── TEAM CHART MODAL ─────────────────────────────────────────────────────────
+
+function TeamChartModal({ onClose, viewMode, onViewModeChange, series, unitLabel, loadingYear }) {
+  const { t, dir } = useLanguage()
+  return (
+    <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.55)', backdropFilter: 'blur(5px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 50, padding: 16 }}>
+      <div dir={dir} style={{ background: C.surface, border: `1px solid ${C.border}`, borderRadius: 18, width: '100%', maxWidth: 660, display: 'flex', flexDirection: 'column', boxShadow: '0 16px 48px rgba(0,0,0,0.18), 0 2px 8px rgba(0,0,0,0.08)', animation: 'stModalIn 0.25s cubic-bezier(0.22,1,0.36,1) both' }}>
+        {/* Header */}
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '18px 22px', borderBottom: `1px solid ${C.border}`, flexShrink: 0 }}>
+          <p style={{ fontSize: 16, fontWeight: 700, color: C.textPrimary, letterSpacing: '-0.01em' }}>{t('kpi.teamPresence')}</p>
+          <button onClick={onClose} style={{ background: 'none', border: 'none', cursor: 'pointer', color: C.textDim, display: 'flex', padding: 6, borderRadius: 8, transition: 'background 0.15s, color 0.15s' }}
+            onMouseEnter={e => { e.currentTarget.style.color = C.textPrimary; e.currentTarget.style.background = C.bg }}
+            onMouseLeave={e => { e.currentTarget.style.color = C.textDim; e.currentTarget.style.background = 'transparent' }}>
+            <svg width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24"><path d="M6 18L18 6M6 6l12 12" /></svg>
+          </button>
+        </div>
+        {/* Target vs actual chart */}
+        <div style={{ padding: '16px 22px' }}>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 12 }}>
+            <SegmentedToggle
+              value={viewMode}
+              onChange={onViewModeChange}
+              options={[{ value: 'month', label: t('chart.monthly') }, { value: 'year', label: t('chart.yearly') }]}
+            />
+          </div>
+          {viewMode === 'year' && loadingYear ? (
+            <p style={{ padding: '24px 0', textAlign: 'center', color: C.textDim, fontSize: 13 }}>{t('chart.loading')}</p>
+          ) : (
+            <DualLineChart series={series} unitLabel={unitLabel} viewKey={viewMode} />
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
 // ── DASHBOARD TAB ─────────────────────────────────────────────────────────────
 
 function DashboardTab({ workers, projects }) {
-  const { t, dir } = useLanguage()
+  const { t, dir, lang } = useLanguage()
   const isMobile = useIsMobile()
   const [activeSessions,   setActiveSessions]   = useState([])
   const [todayArrivals,    setTodayArrivals]     = useState([])
   const [monthlySheets,    setMonthlySheets]     = useState([])
   const [now,              setNow]               = useState(Date.now())
   const [selectedWorker,   setSelectedWorker]    = useState(null)
-  const [monthlyTarget,    setMonthlyTarget]     = useState(() => {
-    const s = localStorage.getItem('kpi_monthly_target')
-    return s ? parseInt(s, 10) : 180
+  const [holidays, setHolidays] = useState(new Set())
+  const [teamViewMode, setTeamViewMode] = useState('month')
+  const [teamYearSheets, setTeamYearSheets] = useState(null)
+  const [loadingTeamYear, setLoadingTeamYear] = useState(false)
+  const [showTeamChart, setShowTeamChart] = useState(false)
+  const [showHolidays, setShowHolidays] = useState(false)
+  const nowForInit = new Date()
+  const [monthlyTargetOverride, setMonthlyTargetOverride] = useState(() => {
+    const v = localStorage.getItem(monthlyTargetKey(nowForInit.getFullYear(), nowForInit.getMonth()))
+    return v ? parseFloat(v) : null
   })
   const [targetInput, setTargetInput] = useState(() => {
-    const s = localStorage.getItem('kpi_monthly_target')
-    return s || '180'
+    const v = localStorage.getItem(monthlyTargetKey(nowForInit.getFullYear(), nowForInit.getMonth()))
+    return v || ''
   })
-  const [holidays, setHolidays] = useState(new Set())
-  const nowForInit = new Date()
   const [workingDaysOverride, setWorkingDaysOverride] = useState(() => {
     const v = localStorage.getItem(workingDaysKey(nowForInit.getFullYear(), nowForInit.getMonth()))
     return v ? parseInt(v, 10) : null
@@ -709,7 +1009,7 @@ function DashboardTab({ workers, projects }) {
     const [{ data: active }, { data: arrivals }, { data: monthly }] = await Promise.all([
       supabase.from('timesheets').select('id,worker_id,project_id,check_in,location_status_in,project_codes(code),project_phases(name)').is('check_out', null).not('check_in', 'is', null).eq('date', todayStr),
       supabase.from('timesheets').select('id,worker_id,project_id,check_in,check_out,location_status_in,project_codes(code)').eq('date', todayStr).not('check_in', 'is', null).order('check_in', { ascending: true }),
-      supabase.from('timesheets').select('worker_id,check_in,check_out').gte('date', monthStart).not('check_in', 'is', null).not('check_out', 'is', null),
+      supabase.from('timesheets').select('worker_id,date,check_in,check_out').gte('date', monthStart).not('check_in', 'is', null).not('check_out', 'is', null),
     ])
     setActiveSessions(active || [])
     setTodayArrivals(arrivals || [])
@@ -725,8 +1025,35 @@ function DashboardTab({ workers, projects }) {
   }, [load])
 
   useEffect(() => {
-    getIsraeliHolidays(new Date().getFullYear()).then(setHolidays)
+    fetchConfirmedHolidays(new Date().getFullYear()).then(setHolidays)
   }, [])
+
+  const teamWorkerIds = workers.map(w => w.id).join(',')
+  const [workerExceptions, setWorkerExceptions] = useState({})
+  const reloadWorkerExceptions = useCallback(() => {
+    if (workers.length === 0) { setWorkerExceptions({}); return }
+    fetchWorkerExceptions(workers.map(w => w.id), new Date().getFullYear()).then(setWorkerExceptions)
+  }, [teamWorkerIds])
+  useEffect(() => { reloadWorkerExceptions() }, [reloadWorkerExceptions])
+  useEffect(() => {
+    if (teamViewMode !== 'year' || teamYearSheets != null || workers.length === 0) return
+    let cancelled = false
+    setLoadingTeamYear(true)
+    const year = new Date().getFullYear()
+    supabase.from('timesheets')
+      .select('worker_id,date,check_in,check_out')
+      .in('worker_id', workers.map(w => w.id))
+      .gte('date', `${year}-01-01`)
+      .lte('date', `${year}-12-31`)
+      .not('check_in', 'is', null)
+      .not('check_out', 'is', null)
+      .then(({ data }) => {
+        if (cancelled) return
+        setTeamYearSheets(data || [])
+        setLoadingTeamYear(false)
+      })
+    return () => { cancelled = true }
+  }, [teamViewMode, teamWorkerIds, teamYearSheets])
 
   // Deduplicate arrivals: keep earliest check_in per worker
   const seen = {}
@@ -746,6 +1073,8 @@ function DashboardTab({ workers, projects }) {
   const elapsedWorkingDays = workingDaysOverride != null
     ? Math.min(autoElapsedWorkingDays, workingDaysOverride)
     : autoElapsedWorkingDays
+  const autoMonthlyTarget = totalWorkingDays * HOURS_PER_WORKDAY
+  const monthlyTarget     = monthlyTargetOverride ?? autoMonthlyTarget
   const expectedHoursNow   = totalWorkingDays > 0 ? (elapsedWorkingDays / totalWorkingDays) * monthlyTarget : 0
   const workerActualHours = {}
   monthlySheets.forEach(s => {
@@ -755,6 +1084,13 @@ function DashboardTab({ workers, projects }) {
     workerActualHours[s.worker_id] = (workerActualHours[s.worker_id] || 0) + hours
   })
   const totalActual = Object.values(workerActualHours).reduce((a, b) => a + b, 0)
+  // Per-worker target: a manual override (team-wide) always wins; otherwise each
+  // worker's own target excludes holidays they're personally excepted from.
+  function workerMonthlyTarget(workerId) {
+    if (monthlyTargetOverride != null || workingDaysOverride != null) return monthlyTarget
+    const effHolidays = effectiveHolidaysForWorker(holidays, workerExceptions[workerId])
+    return countWorkingDays(kpiYear, kpiMonth, null, effHolidays) * HOURS_PER_WORKDAY
+  }
   const teamRate    = workers.length > 0 && monthlyTarget > 0
     ? Math.round(totalActual / (workers.length * monthlyTarget) * 100)
     : 0
@@ -762,101 +1098,133 @@ function DashboardTab({ workers, projects }) {
     ? Math.round(elapsedWorkingDays / totalWorkingDays * 100)
     : 0
 
-  // Worker detail modal
-  const WorkerDetailModal = selectedWorker ? (() => {
-    const workerSessions = todayArrivals.filter(s => s.worker_id === selectedWorker.id)
-    let totalMs = 0
-    workerSessions.forEach(s => {
-      const out = s.check_out ? new Date(s.check_out).getTime() : now
-      totalMs += out - new Date(s.check_in).getTime()
+  // Team-wide יעד vs ביצוע series (same shape as the per-worker chart, aggregated over the whole team)
+  const locale = { he: 'he-IL', en: 'en-US', ru: 'ru-RU' }[lang] || 'en-US'
+  const teamSize = workers.length
+  const daysInMonthTeam = new Date(kpiYear, kpiMonth + 1, 0).getDate()
+  const teamActualByDay = {}
+  monthlySheets.forEach(s => {
+    if (!s.check_out) return
+    const hours = (new Date(s.check_out).getTime() - new Date(s.check_in).getTime()) / 3600000
+    if (hours > 12) return
+    const day = s.date ? parseInt(s.date.slice(8, 10), 10) : new Date(s.check_in).getDate()
+    teamActualByDay[day] = (teamActualByDay[day] || 0) + hours
+  })
+  const teamMonthlySeries = []
+  for (let d = 1; d <= daysInMonthTeam; d++) {
+    const dow = new Date(kpiYear, kpiMonth, d).getDay()
+    const dateStr = `${kpiYear}-${String(kpiMonth + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`
+    const isWorkingDay = dow < 5 && !holidays.has(dateStr)
+    const dateObj = new Date(kpiYear, kpiMonth, d)
+    teamMonthlySeries.push({
+      label: `${d}/${kpiMonth + 1}`,
+      fullLabel: new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'long' }).format(dateObj),
+      target: isWorkingDay ? teamSize * HOURS_PER_WORKDAY : 0,
+      actual: teamActualByDay[d] || 0,
     })
-    return (
-      <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', backdropFilter: 'blur(4px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 50, padding: 16 }}>
-        <div dir={dir} style={{ background: C.surface, border: `1px solid ${C.border}`, borderRadius: 14, width: '100%', maxWidth: 520, maxHeight: '80vh', display: 'flex', flexDirection: 'column', boxShadow: '0 8px 32px rgba(0,0,0,0.12)' }}>
-          {/* Header */}
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '16px 20px', borderBottom: `1px solid ${C.border}`, flexShrink: 0 }}>
-            <div>
-              <p style={{ fontSize: 16, fontWeight: 700, color: C.textPrimary }}>{selectedWorker.firstname} {selectedWorker.name}</p>
-              <p style={{ fontSize: 12, color: C.textDim, marginTop: 2 }}>{t('dash.workerDetail')}</p>
-            </div>
-            <button onClick={() => setSelectedWorker(null)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: C.textDim, display: 'flex', padding: 4 }}
-              onMouseEnter={e => e.currentTarget.style.color = C.textPrimary}
-              onMouseLeave={e => e.currentTarget.style.color = C.textDim}>
-              <svg width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24"><path d="M6 18L18 6M6 6l12 12" /></svg>
-            </button>
-          </div>
-          {/* Sessions table */}
-          <div style={{ overflowY: 'auto', flex: 1 }}>
-            {workerSessions.length === 0 ? (
-              <p style={{ padding: '32px 20px', textAlign: 'center', color: C.textDim, fontSize: 14 }}>{t('dash.noTodayArrivals')}</p>
-            ) : (
-              <table style={{ width: '100%', borderCollapse: 'collapse' }}>
-                <thead style={{ position: 'sticky', top: 0, background: C.surface, zIndex: 1 }}>
-                  <tr>
-                    {[t('table.project'), t('projTab.activityCode'), t('table.checkin'), t('table.checkout'), t('table.duration')].map(h => (
-                      <th key={h} style={thStyle}>{h}</th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {workerSessions.map(s => {
-                    const proj = projects.find(p => p.id === s.project_id)
-                    const isOngoing = !s.check_out
-                    const durMs = (isOngoing ? now : new Date(s.check_out).getTime()) - new Date(s.check_in).getTime()
-                    return (
-                      <tr key={s.id}>
-                        <td style={{ ...tdStyle, borderTop: `1px solid ${C.border}`, fontWeight: 500 }}>{proj?.name || '—'}</td>
-                        <td style={{ ...tdStyle, borderTop: `1px solid ${C.border}`, fontFamily: 'ui-monospace, monospace', fontSize: 12, color: C.accent }}>{s.project_codes?.code || '—'}</td>
-                        <td style={{ ...tdStyle, borderTop: `1px solid ${C.border}`, fontFamily: 'ui-monospace, monospace', color: C.textMuted }}>{formatTime(s.check_in)}</td>
-                        <td style={{ ...tdStyle, borderTop: `1px solid ${C.border}`, fontFamily: 'ui-monospace, monospace', color: isOngoing ? C.greenText : C.textMuted }}>
-                          {isOngoing ? <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}><span style={{ width: 6, height: 6, borderRadius: '50%', background: C.greenDot, animation: 'pulse 1.5s infinite' }} />{t('dash.ongoing')}</span> : formatTime(s.check_out)}
-                        </td>
-                        <td style={{ ...tdStyle, borderTop: `1px solid ${C.border}`, fontFamily: 'ui-monospace, monospace', color: C.accent }}>{formatElapsed(durMs)}</td>
-                      </tr>
-                    )
-                  })}
-                </tbody>
-              </table>
-            )}
-          </div>
-          {/* Total */}
-          {workerSessions.length > 0 && (
-            <div style={{ borderTop: `1px solid ${C.border}`, padding: '12px 20px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexShrink: 0 }}>
-              <span style={{ fontSize: 13, fontWeight: 600, color: C.textMuted }}>{t('dash.totalTime')}</span>
-              <span style={{ fontFamily: 'ui-monospace, monospace', fontSize: 15, fontWeight: 700, color: C.accent }}>{formatElapsed(totalMs)}</span>
-            </div>
-          )}
-        </div>
-      </div>
-    )
-  })() : null
+  }
+  let teamYearlySeries = []
+  if (teamYearSheets) {
+    const teamActualByMonth = {}
+    teamYearSheets.forEach(s => {
+      if (!s.check_out) return
+      const hours = (new Date(s.check_out).getTime() - new Date(s.check_in).getTime()) / 3600000
+      if (hours > 12) return
+      const m = s.date ? parseInt(s.date.slice(5, 7), 10) - 1 : new Date(s.check_in).getMonth()
+      teamActualByMonth[m] = (teamActualByMonth[m] || 0) + hours
+    })
+    for (let m = 0; m < 12; m++) {
+      const workDays = countWorkingDays(kpiYear, m, null, holidays)
+      const dateObj = new Date(kpiYear, m, 1)
+      teamYearlySeries.push({
+        label: new Intl.DateTimeFormat(locale, { month: 'short' }).format(dateObj),
+        fullLabel: new Intl.DateTimeFormat(locale, { month: 'long', year: 'numeric' }).format(dateObj),
+        target: teamSize * workDays * HOURS_PER_WORKDAY,
+        actual: teamActualByMonth[m] || 0,
+      })
+    }
+  }
+  const teamSeries = teamViewMode === 'year' ? teamYearlySeries : teamMonthlySeries
+  const teamUnitLabel = teamViewMode === 'year' ? t('chart.perMonth') : t('chart.perDay')
 
   return (
     <>
-    {WorkerDetailModal}
+    {selectedWorker && (
+      <WorkerDetailModal
+        worker={selectedWorker}
+        onClose={() => setSelectedWorker(null)}
+        todayArrivals={todayArrivals}
+        monthlySheets={monthlySheets}
+        holidays={holidays}
+        exceptionDates={workerExceptions[selectedWorker.id] || new Set()}
+        onExceptionsChanged={reloadWorkerExceptions}
+        kpiYear={kpiYear}
+        kpiMonth={kpiMonth}
+        projects={projects}
+        now={now}
+      />
+    )}
+    {showTeamChart && (
+      <TeamChartModal
+        onClose={() => setShowTeamChart(false)}
+        viewMode={teamViewMode}
+        onViewModeChange={setTeamViewMode}
+        series={teamSeries}
+        unitLabel={teamUnitLabel}
+        loadingYear={loadingTeamYear}
+      />
+    )}
+    {showHolidays && <HolidaysListModal onClose={() => setShowHolidays(false)} />}
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14, ...(isMobile ? {} : { height: 'calc(100vh - 188px)', minHeight: 360 }) }}>
 
       {/* Header compact */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexShrink: 0 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexShrink: 0, gap: 10, flexWrap: 'wrap' }}>
         <h2 style={{ fontSize: 18, fontWeight: 700, color: C.textPrimary }}>{t('sup.tab.dashboard')}</h2>
-        <div style={{
-          display: 'flex', alignItems: 'center', gap: 6,
-          background: C.greenBg, border: `1px solid ${C.greenBorder}`,
-          borderRadius: 20, padding: '5px 12px',
-        }}>
-          <span style={{ width: 7, height: 7, borderRadius: '50%', background: C.greenDot, animation: activeSessions.length > 0 ? 'pulse 1.5s infinite' : 'none' }} />
-          <span style={{ fontSize: 13, fontWeight: 600, color: C.greenText }}>
-            {activeSessions.length} {t('dash.activeNow')}
-          </span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <button
+            onClick={() => setShowHolidays(true)}
+            style={{ display: 'flex', alignItems: 'center', gap: 6, background: 'none', border: `1px solid ${C.border}`, color: C.textMuted, borderRadius: 20, padding: '5px 12px', fontSize: 13, fontWeight: 500, cursor: 'pointer', fontFamily: 'inherit', transition: 'border-color 0.15s, color 0.15s' }}
+            onMouseEnter={e => { e.currentTarget.style.borderColor = C.accentBorder; e.currentTarget.style.color = C.accent }}
+            onMouseLeave={e => { e.currentTarget.style.borderColor = C.border; e.currentTarget.style.color = C.textMuted }}
+          >
+            <svg width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24"><path d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" /></svg>
+            {t('holidays.title')}
+          </button>
+          <div style={{
+            display: 'flex', alignItems: 'center', gap: 6,
+            background: C.greenBg, border: `1px solid ${C.greenBorder}`,
+            borderRadius: 20, padding: '5px 12px',
+          }}>
+            <span style={{ width: 7, height: 7, borderRadius: '50%', background: C.greenDot, animation: activeSessions.length > 0 ? 'pulse 1.5s infinite' : 'none' }} />
+            <span style={{ fontSize: 13, fontWeight: 600, color: C.greenText }}>
+              {activeSessions.length} {t('dash.activeNow')}
+            </span>
+          </div>
         </div>
       </div>
 
       {/* Presence KPI card */}
       <div style={{ background: C.surface, border: `1px solid ${C.border}`, borderRadius: 10, padding: '12px 16px', display: 'flex', alignItems: 'center', gap: 20, flexShrink: 0, flexWrap: 'wrap' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flex: 1, minWidth: 220 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flex: 1, minWidth: 220, flexWrap: 'wrap', rowGap: 8 }}>
           <div>
-            <p style={{ fontSize: 13, fontWeight: 600, color: C.textPrimary, marginBottom: 2 }}>{t('kpi.teamPresence')}</p>
-            <p style={{ fontSize: 11, color: C.textDim }}>{elapsedWorkingDays}/{totalWorkingDays} {t('kpi.workingDays')}</p>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <p style={{ fontSize: 13, fontWeight: 600, color: C.textPrimary, marginBottom: 2 }}>{t('kpi.teamPresence')}</p>
+              <button
+                onClick={() => setShowTeamChart(true)}
+                style={{
+                  display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontFamily: 'inherit',
+                  background: C.accentBg, border: `1px solid ${C.accentBorder}`, color: C.accent,
+                  borderRadius: 999, padding: '7px 13px', minHeight: 36, fontSize: 12.5, fontWeight: 600,
+                  marginBottom: 2, transition: 'background 0.15s',
+                }}
+                onMouseEnter={e => { e.currentTarget.style.background = C.accentBorder }}
+                onMouseLeave={e => { e.currentTarget.style.background = C.accentBg }}
+              >
+                <svg width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24"><path d="M3 3v18h18M7 14l4-4 3 3 5-6" /></svg>
+                {t('chart.viewChart')}
+              </button>
+            </div>
+            <p style={{ fontSize: 14, fontWeight: 500, color: C.textMuted }}>{elapsedWorkingDays}/{totalWorkingDays} {t('kpi.workingDays')}</p>
           </div>
           <div style={{ flex: 1, height: 8, background: C.border, borderRadius: 999, position: 'relative', minWidth: 80 }}>
             {/* Actual progress */}
@@ -875,21 +1243,38 @@ function DashboardTab({ workers, projects }) {
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <label style={{ fontSize: 12, color: C.textMuted, fontWeight: 500, whiteSpace: 'nowrap' }}>{t('kpi.monthlyTarget')}</label>
             <input
-              type="number"
-              min="1"
+              type="text"
+              inputMode="decimal"
+              placeholder={Number.isInteger(autoMonthlyTarget) ? String(autoMonthlyTarget) : autoMonthlyTarget.toFixed(1)}
               value={targetInput}
-              onChange={e => setTargetInput(e.target.value)}
+              onChange={e => setTargetInput(sanitizeDecimalInput(e.target.value))}
               onBlur={() => {
-                const val = parseInt(targetInput, 10)
+                const val = parseFloat(targetInput)
                 if (!isNaN(val) && val > 0) {
-                  setMonthlyTarget(val)
-                  localStorage.setItem('kpi_monthly_target', String(val))
+                  setMonthlyTargetOverride(val)
+                  localStorage.setItem(monthlyTargetKey(kpiYear, kpiMonth), String(val))
                 } else {
-                  setTargetInput(String(monthlyTarget))
+                  setMonthlyTargetOverride(null)
+                  setTargetInput('')
+                  localStorage.removeItem(monthlyTargetKey(kpiYear, kpiMonth))
                 }
               }}
-              style={{ width: 64, padding: '5px 8px', borderRadius: 6, border: `1px solid ${C.border}`, background: C.bg, color: C.textPrimary, fontFamily: 'inherit', fontSize: 13, outline: 'none' }}
+              style={{ width: 64, padding: '5px 8px', borderRadius: 6, border: `1px solid ${monthlyTargetOverride != null ? C.accent : C.border}`, background: C.bg, color: C.textPrimary, fontFamily: 'inherit', fontSize: 13, outline: 'none' }}
             />
+            {monthlyTargetOverride != null && (
+              <button
+                onClick={() => {
+                  setMonthlyTargetOverride(null)
+                  setTargetInput('')
+                  localStorage.removeItem(monthlyTargetKey(kpiYear, kpiMonth))
+                }}
+                title="Reset to auto"
+                style={{ background: 'none', border: 'none', cursor: 'pointer', color: C.textDim, fontSize: 16, lineHeight: 1, padding: 2 }}
+              >×</button>
+            )}
+            {monthlyTargetOverride == null && (
+              <span style={{ fontSize: 11, color: C.textDim, whiteSpace: 'nowrap' }}>auto</span>
+            )}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <label style={{ fontSize: 12, color: C.textMuted, fontWeight: 500, whiteSpace: 'nowrap' }}>{t('kpi.workingDaysTarget')}</label>
@@ -958,12 +1343,22 @@ function DashboardTab({ workers, projects }) {
                       <p style={{ fontSize: 14, fontWeight: 500, color: C.accent, textDecoration: 'underline', textDecorationColor: 'oklch(0.75 0.08 250)' }}>{w.firstname} {w.name}</p>
                     </button>
                     {(() => {
-                      const wRate = monthlyTarget > 0 ? Math.round((workerActualHours[w.id] || 0) / monthlyTarget * 100) : null
+                      const wTarget = workerMonthlyTarget(w.id)
+                      const wRate = wTarget > 0 ? Math.round((workerActualHours[w.id] || 0) / wTarget * 100) : null
                       if (wRate === null) return null
                       const color = wRate >= 80 ? C.greenText : wRate >= 50 ? 'oklch(0.55 0.18 55)' : 'oklch(0.46 0.2 25)'
                       const bg    = wRate >= 80 ? C.greenBg  : wRate >= 50 ? 'oklch(0.96 0.04 55)'  : 'oklch(0.96 0.04 25)'
                       return <span style={{ fontSize: 12, fontWeight: 700, fontFamily: 'ui-monospace, monospace', color, background: bg, borderRadius: 999, padding: '2px 8px' }}>{wRate}%</span>
                     })()}
+                    <button
+                      onClick={() => setSelectedWorker(w)}
+                      title={t('chart.viewChart')}
+                      style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 32, height: 32, flexShrink: 0, background: C.accentBg, border: `1px solid ${C.accentBorder}`, color: C.accent, borderRadius: 8, cursor: 'pointer', transition: 'background 0.15s' }}
+                      onMouseEnter={e => { e.currentTarget.style.background = C.accentBorder }}
+                      onMouseLeave={e => { e.currentTarget.style.background = C.accentBg }}
+                    >
+                      <svg width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24"><path d="M3 3v18h18M7 14l4-4 3 3 5-6" /></svg>
+                    </button>
                   </div>
                   {isActive ? (
                     <div style={{ textAlign: 'left' }}>
@@ -2117,9 +2512,31 @@ function ExportTab({ workers, projects }) {
   const [year, setYear]               = useState(nowD.getFullYear())
   const [exporting, setExporting]     = useState(false)
   const [expectedHours, setExpectedHours] = useState('')
+  const [holidays, setHolidays]       = useState(new Set())
   const months = t('export.months')
   const years = []
   for (let y = 2024; y <= nowD.getFullYear() + 1; y++) years.push(y)
+
+  useEffect(() => { fetchConfirmedHolidays(year).then(setHolidays) }, [year])
+
+  // Default "expected hours" to the same calc as the Dashboard's Team Presence KPI:
+  // working days in the period × 8.5h/day (respecting any manual overrides the
+  // supervisor saved there), so the export matches what's shown on screen.
+  useEffect(() => {
+    function monthTargetHours(y, month0) {
+      const wdOverride = localStorage.getItem(workingDaysKey(y, month0))
+      const workingDays = wdOverride != null ? parseInt(wdOverride, 10) : countWorkingDays(y, month0, null, holidays)
+      const targetOverride = localStorage.getItem(monthlyTargetKey(y, month0))
+      return targetOverride != null ? parseFloat(targetOverride) : workingDays * HOURS_PER_WORKDAY
+    }
+    let total = 0
+    if (mode === 'monthly') {
+      total = monthTargetHours(year, month - 1)
+    } else {
+      for (let m0 = 0; m0 < 12; m0++) total += monthTargetHours(year, m0)
+    }
+    setExpectedHours(total > 0 ? String(Math.round(total * 10) / 10) : '')
+  }, [mode, month, year, holidays])
 
   function buildRow(row) {
     const worker  = workers.find(w => w.id === row.worker_id)
@@ -2291,11 +2708,10 @@ function ExportTab({ workers, projects }) {
         <div style={{ borderTop: `1px solid ${C.border}`, paddingTop: 14 }}>
           <label style={labelStyle}>{t('export.expectedHours')}</label>
           <input
-            type="number"
-            min="0"
-            step="0.5"
+            type="text"
+            inputMode="decimal"
             value={expectedHours}
-            onChange={e => setExpectedHours(e.target.value)}
+            onChange={e => setExpectedHours(sanitizeDecimalInput(e.target.value))}
             placeholder="ex: 180"
             style={{ ...inputStyle, marginTop: 6 }}
           />

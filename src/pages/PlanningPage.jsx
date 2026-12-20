@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react'
-import { getIsraeliHolidays, countWorkingDays, workingDaysKey } from '../lib/holidays'
+import { fetchConfirmedHolidays, countWorkingDays, workingDaysKey } from '../lib/holidays'
 import { useAuth } from '../context/AuthContext'
 import { useLanguage } from '../context/LanguageContext'
 import { supabase } from '../lib/supabase'
@@ -18,6 +18,16 @@ function localToday() {
 }
 function firstOfMonth(y, m) { return `${y}-${String(m).padStart(2,'0')}-01` }
 function lastOfMonth(y, m) { return new Date(y, m, 0).toISOString().slice(0, 10) }
+// `type="number"` renders with a locale decimal separator (comma on a French/Hebrew
+// OS) and there's no way to force it to "." — so decimal fields use type="text"
+// with this sanitizer instead: strips everything but digits/dot and always
+// normalizes a typed "," to ".".
+function sanitizeDecimalInput(raw) {
+  let v = raw.replace(/,/g, '.').replace(/[^0-9.]/g, '')
+  const dot = v.indexOf('.')
+  if (dot !== -1) v = v.slice(0, dot + 1) + v.slice(dot + 1).replace(/\./g, '')
+  return v
+}
 function formatTime(ts) {
   if (!ts) return '—'
   return new Date(ts).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
@@ -175,7 +185,7 @@ function DashboardTab({ workers, projects }) {
     return () => { supabase.removeChannel(ch); clearInterval(iv) }
   }, [load])
   useEffect(() => {
-    getIsraeliHolidays(new Date().getFullYear()).then(setHolidays)
+    fetchConfirmedHolidays(new Date().getFullYear()).then(setHolidays)
   }, [])
 
   // Deduplicate arrivals
@@ -884,9 +894,10 @@ function ExportTab({ workers, projects }) {
         <div style={{ borderTop: `1px solid ${C.border}`, paddingTop: 14 }}>
           <label style={labelStyle}>{t('export.expectedHours')}</label>
           <input
-            type="number" min="0" step="0.5"
+            type="text"
+            inputMode="decimal"
             value={expectedHours}
-            onChange={e => setExpectedHours(e.target.value)}
+            onChange={e => setExpectedHours(sanitizeDecimalInput(e.target.value))}
             placeholder="ex: 180"
             style={{ ...inputStyle, marginTop: 6 }}
           />
