@@ -3,6 +3,7 @@ import { useAuth } from '../context/AuthContext'
 import { useLanguage } from '../context/LanguageContext'
 import { supabase } from '../lib/supabase'
 import AppLayout from '../components/AppLayout'
+import { fetchHolidayRows, fetchHebcalSuggestions } from '../lib/holidays'
 import * as XLSX from 'xlsx'
 
 // ── Design tokens ───────────────────────────────────────────────────────────
@@ -2037,6 +2038,149 @@ function AdminTimesheetsTab() {
   )
 }
 
+// ── Holidays tab ────────────────────────────────────────────────────────────
+// Manual, admin-only holidays list — nothing from the Hebcal API counts toward
+// the יעד/working-days calculation until explicitly confirmed here.
+
+function HolidaysTab() {
+  const { t, lang } = useLanguage()
+  const [year, setYear] = useState(new Date().getFullYear())
+  const [rows, setRows] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [suggestions, setSuggestions] = useState([])
+  const [newDate, setNewDate] = useState(localToday())
+  const [newLabel, setNewLabel] = useState('')
+  const [saving, setSaving] = useState(false)
+  const locale = { he: 'he-IL', en: 'en-US', ru: 'ru-RU' }[lang] || 'en-US'
+
+  const load = useCallback(async () => {
+    setLoading(true)
+    const [holidayRows, hebcal] = await Promise.all([
+      fetchHolidayRows(year),
+      fetchHebcalSuggestions(year),
+    ])
+    setRows(holidayRows)
+    const confirmedDates = new Set(holidayRows.map(h => h.date))
+    setSuggestions(hebcal.filter(s => !confirmedDates.has(s.date)))
+    setLoading(false)
+  }, [year])
+
+  useEffect(() => { load() }, [load])
+
+  async function handleAdd(date, label) {
+    if (!date || !label?.trim()) return
+    setSaving(true)
+    await supabase.from('holidays').upsert({ date, label: label.trim() }, { onConflict: 'date' })
+    setNewLabel('')
+    setSaving(false)
+    load()
+  }
+
+  async function handleDelete(id) {
+    await supabase.from('holidays').delete().eq('id', id)
+    load()
+  }
+
+  const years = []
+  const ny = new Date().getFullYear()
+  for (let y = ny - 1; y <= ny + 2; y++) years.push(y)
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+      <div>
+        <h2 style={{ fontSize: 20, fontWeight: 700, color: C.textPrimary }}>{t('holidays.title')}</h2>
+        <p style={{ fontSize: 13, color: C.textDim, marginTop: 2 }}>{t('holidays.subtitle')}</p>
+      </div>
+
+      <div style={{ width: 140 }}>
+        <label style={labelStyle}>{t('holidays.year')}</label>
+        <select value={year} onChange={e => setYear(Number(e.target.value))} style={inputStyle}>
+          {years.map(y => <option key={y} value={y}>{y}</option>)}
+        </select>
+      </div>
+
+      {/* Add manually */}
+      <div style={{ background: C.surface, border: `1px solid ${C.border}`, borderRadius: 10, padding: 16, display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+        <div style={{ width: 160 }}>
+          <label style={labelStyle}>{t('holidays.date')}</label>
+          <DatePicker value={newDate} onChange={setNewDate} />
+        </div>
+        <div style={{ flex: 1, minWidth: 180 }}>
+          <label style={labelStyle}>{t('holidays.label')}</label>
+          <input value={newLabel} onChange={e => setNewLabel(e.target.value)} placeholder={t('holidays.labelPlaceholder')} style={inputStyle} />
+        </div>
+        <PrimaryBtn onClick={() => handleAdd(newDate, newLabel)} disabled={saving || !newLabel.trim()}>{t('common.add')}</PrimaryBtn>
+      </div>
+
+      {loading ? <Spinner /> : (
+        <>
+          {/* Confirmed holidays */}
+          <div>
+            <p style={{ fontSize: 13, fontWeight: 600, color: C.textPrimary, marginBottom: 10 }}>{t('holidays.confirmed')}</p>
+            {rows.length === 0 ? (
+              <div style={{ background: C.surface, border: `1px solid ${C.border}`, borderRadius: 10, padding: '24px 16px', textAlign: 'center', color: C.textDim, fontSize: 14 }}>
+                {t('holidays.noHolidays')}
+              </div>
+            ) : (
+              <div style={{ background: C.surface, border: `1px solid ${C.border}`, borderRadius: 10, overflow: 'hidden' }}>
+                <div style={{ overflowX: 'auto' }}>
+                  <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+                    <thead><tr>
+                      <th style={thStyle}>{t('holidays.date')}</th>
+                      <th style={thStyle}>{t('holidays.label')}</th>
+                      <th style={thStyle} />
+                    </tr></thead>
+                    <tbody>
+                      {rows.map(h => (
+                        <tr key={h.id}>
+                          <td style={tdStyle}>{new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'long', year: 'numeric' }).format(new Date(h.date + 'T00:00'))}</td>
+                          <td style={{ ...tdStyle, color: C.textPrimary, fontWeight: 500 }}>{h.label}</td>
+                          <td style={tdStyle}>
+                            <button onClick={() => handleDelete(h.id)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: C.textDim, display: 'flex' }}
+                              onMouseEnter={e => e.currentTarget.style.color = C.errorText}
+                              onMouseLeave={e => e.currentTarget.style.color = C.textDim}>
+                              <svg width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24"><path d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Hebcal suggestions — review only, never auto-applied */}
+          <div>
+            <p style={{ fontSize: 13, fontWeight: 600, color: C.textPrimary, marginBottom: 2 }}>{t('holidays.suggestions')}</p>
+            <p style={{ fontSize: 11.5, color: C.textDim, marginBottom: 10 }}>{t('holidays.suggestionsHint')}</p>
+            {suggestions.length === 0 ? (
+              <div style={{ background: C.surface, border: `1px solid ${C.border}`, borderRadius: 10, padding: '24px 16px', textAlign: 'center', color: C.textDim, fontSize: 14 }}>
+                {t('holidays.noSuggestions')}
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                {suggestions.map(s => (
+                  <div key={s.date} style={{ display: 'flex', alignItems: 'center', gap: 10, background: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: '9px 14px', flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: 13, fontFamily: 'ui-monospace, monospace', color: C.textMuted, minWidth: 100 }}>
+                      {new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'short', year: 'numeric' }).format(new Date(s.date + 'T00:00'))}
+                    </span>
+                    <span style={{ flex: 1, fontSize: 13, color: C.textPrimary }}>{s.label}</span>
+                    <button onClick={() => handleAdd(s.date, s.label)} style={{ background: C.accentBg, border: `1px solid ${C.accentBorder}`, color: C.accent, borderRadius: 6, padding: '5px 12px', fontSize: 12, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit' }}>
+                      {t('holidays.confirm')}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
+
 // ── Main ─────────────────────────────────────────────────────────────────────
 
 export default function AdminPage() {
@@ -2048,6 +2192,7 @@ export default function AdminPage() {
     { id: 'supervisors', label: t('admin.tab.users'),       icon: 'M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z' },
     { id: 'timesheets',  label: t('admin.tab.timesheets'),  icon: 'M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4' },
     { id: 'projects',    label: t('admin.tab.projects'),    icon: 'M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4' },
+    { id: 'holidays',    label: t('admin.tab.holidays'),    icon: 'M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z' },
   ]
 
   return (
@@ -2056,6 +2201,7 @@ export default function AdminPage() {
       {tab === 'supervisors' && <SupervisorsTab />}
       {tab === 'timesheets'  && <AdminTimesheetsTab />}
       {tab === 'projects'    && <ProjectsTab />}
+      {tab === 'holidays'    && <HolidaysTab />}
     </AppLayout>
   )
 }
