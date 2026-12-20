@@ -29,6 +29,7 @@ Full control over the whole system.
 - Manage all **projects** and their **project codes** (site/station codes) and **phases**
 - View and edit **all timesheets**, across every worker and supervisor
 - See the global **overview dashboard**
+- Manage the company's **holidays** calendar — add/remove date ranges with a label; suggestions from the Hebrew calendar (Hebcal) can be reviewed and confirmed, but nothing is applied automatically. This list is what drives the working-days target everywhere else in the app
 
 ### 🔵 Supervisor
 Manages a team of workers and their assigned projects.
@@ -36,7 +37,8 @@ Manages a team of workers and their assigned projects.
 - View their team's **timesheets** (clock-in/out records)
 - Manage their **team** (workers under their supervision)
 - **Export timesheets to Excel**
-- View a **dashboard** summary for their team
+- View a **dashboard** summary for their team, including a **target vs. actual hours chart** (monthly/annual) per worker and for the whole team
+- Mark a specific worker as authorized to work through a given holiday (a per-worker exception that doesn't affect the rest of the team)
 
 ### 🟢 Worker
 The field-level account used on-site, day to day.
@@ -57,7 +59,8 @@ A reporting-focused role, linked to one or more supervisors — typically used b
 - **Role-based access control**, enforced at both the UI and database level (Supabase RLS)
 - **Excel export** for timesheets and monthly team reports
 - **Bilingual UI** — Hebrew (RTL) and English, switchable per user (`src/context/LanguageContext.jsx`)
-- **Monthly KPI reporting** with Israeli public holiday awareness (`src/lib/holidays.js`)
+- **Monthly KPI reporting** against a working-days target (8.5h/day), computed from an admin-managed holidays calendar — not an automatic feed (`src/lib/holidays.js`)
+- **Target vs. actual hours charts** (יעד/ביצוע) with monthly/annual views, shared across supervisor and worker screens (`src/components/TargetChart.jsx`)
 
 ## Database (Supabase)
 
@@ -72,6 +75,8 @@ A reporting-focused role, linked to one or more supervisors — typically used b
 | `worker_project_codes` | Which workers are assigned to which project codes |
 | `worker_phase_assignments` | Which workers are assigned to which phases |
 | `worker_supervisors` | Which supervisor manages which worker |
+| `holidays` | Admin-confirmed non-working days (date + label), used to compute the working-days target |
+| `worker_holiday_exceptions` | Per-worker override: this worker is expected to work through a given holiday |
 
 All tables are protected by **Row-Level Security** policies so each role only sees/edits what it's allowed to.
 
