@@ -702,7 +702,7 @@ function SupervisorsTab() {
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
                       <PromoteBtn user={user} updating={updating} onPromote={() => promote(user)} />
                       <button
-                        onClick={() => { setPlanningModal(user); setPlanningSupId('') }}
+                        onClick={() => { setPlanningModal(user); setPlanningSelSups(new Set()); setPlanningError('') }}
                         disabled={updating === user.id || allSupervisors.length === 0}
                         style={{
                           background: 'none', border: `1px solid oklch(0.82 0.08 280)`,

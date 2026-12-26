@@ -93,7 +93,7 @@ export default function Login() {
           <img
             src="/logo.jfif"
             alt="ELTA"
-            style={{ width: 76, height: 76, borderRadius: 14, objectFit: 'cover', marginBottom: '1.125rem' }}
+            style={{ display: 'block', width: 76, height: 76, borderRadius: 14, objectFit: 'cover', margin: '0 auto 1.125rem' }}
           />
           <div style={{
             fontFamily: "'Barlow Condensed', sans-serif",
