@@ -11,3 +11,9 @@ dev.log
 qa/credentials.json
 qa/users_list.txt
 .claude/settings.local.json
+
+# local only: demo passwords / real project names
+scripts/make-ppt.mjs
+ELTA_Projects_Tracker_Presentation_v3.pptx
+qa/demo_pointages_*.json
+~$*
