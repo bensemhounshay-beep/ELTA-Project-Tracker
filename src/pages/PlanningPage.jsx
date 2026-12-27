@@ -747,7 +747,7 @@ function ExportTab({ workers, projects }) {
       'Project Name':   project?.name || '',
       'Step':           row.project_codes?.code || '',
       'Location':       row.location_status_in || '',
-      'Anomaly':        getAnomaly(row),
+      'שגוי':           getAnomaly(row) === 'ANOMALY' ? 'שגוי' : getAnomaly(row),
     }
   }
 

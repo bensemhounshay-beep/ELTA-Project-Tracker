@@ -1306,7 +1306,7 @@ function OverviewTab() {
           'Check-out': t.check_out ? new Date(t.check_out).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : '',
           'Hours': duration,
           'Location': t.location_status_in || '',
-          'Anomaly': getAnomaly(t) || '',
+          'שגוי': getAnomaly(t) === 'ANOMALY' ? 'שגוי' : (getAnomaly(t) || ''),
         }
       })
       const ws = XLSX.utils.json_to_sheet(rows)
@@ -2002,7 +2002,7 @@ function AdminTimesheetsTab() {
                           color: anomaly === 'ANOMALY' ? 'oklch(0.75 0.16 55)' : C.errorText,
                           border: `1px solid ${anomaly === 'ANOMALY' ? 'oklch(0.38 0.12 55)' : C.errorBorder}`,
                           fontSize: 10, fontWeight: 600, padding: '2px 8px', borderRadius: 20,
-                        }}>{anomaly}</span>
+                        }}>{anomaly === 'ANOMALY' ? t('anomaly.anomaly') : anomaly}</span>
                       )}
                     </td>
                     <td style={{ ...tdStyle, borderBottom: `1px solid ${C.border}` }}>

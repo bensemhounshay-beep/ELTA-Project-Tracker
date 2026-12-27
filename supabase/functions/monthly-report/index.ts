@@ -85,7 +85,7 @@ serve(async (req) => {
         'Check-out Time': fmtTime(t.check_out),
         'Project Name':   t.projects?.name ?? '',
         'Location':       t.location_status_in ?? '',
-        'Anomaly':        getAnomaly(t)
+        'שגוי':           getAnomaly(t)
       }
     })
 

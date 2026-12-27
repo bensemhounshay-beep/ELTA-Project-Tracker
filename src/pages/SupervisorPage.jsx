@@ -8,7 +8,8 @@ import { useIsMobile } from '../lib/hooks'
 import { fetchConfirmedHolidays, fetchWorkerExceptions, effectiveHolidaysForWorker, countWorkingDays, workingDaysKey, monthlyTargetKey, HOURS_PER_WORKDAY } from '../lib/holidays'
 import { renderTeamKpiChartPNG } from '../lib/kpiChart'
 import DatePicker from '../components/DatePicker'
-import { DualLineChart, SegmentedToggle } from '../components/TargetChart'
+import MonthlyHoursChart from '../components/MonthlyHoursChart'
+import { fetchYearSheets, fetchSupervisorTargets, saveSupervisorTarget, buildMonthlyPoints } from '../lib/monthlyHours'
 import HolidaysListModal from '../components/HolidaysListModal'
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -687,11 +688,9 @@ function MonthCalendar({ rows, workers, projects, onEdit, onAdd }) {
 
 // ── WORKER DETAIL MODAL ──────────────────────────────────────────────────────
 
-function WorkerDetailModal({ worker, onClose, todayArrivals, monthlySheets, holidays, exceptionDates, onExceptionsChanged, kpiYear, kpiMonth, projects, now }) {
+function WorkerDetailModal({ worker, onClose, todayArrivals, targets, holidays, exceptionDates, onExceptionsChanged, kpiYear, kpiMonth, projects, now }) {
   const { t, dir, lang } = useLanguage()
-  const [viewMode, setViewMode] = useState('month')
   const [yearSheets, setYearSheets] = useState(null)
-  const [loadingYear, setLoadingYear] = useState(false)
   const locale = { he: 'he-IL', en: 'en-US', ru: 'ru-RU' }[lang] || 'en-US'
   const effHolidays = effectiveHolidaysForWorker(holidays, exceptionDates)
 
@@ -734,23 +733,12 @@ function WorkerDetailModal({ worker, onClose, todayArrivals, monthlySheets, holi
   }
 
   useEffect(() => {
-    if (viewMode !== 'year' || yearSheets != null) return
     let cancelled = false
-    setLoadingYear(true)
-    supabase.from('timesheets')
-      .select('date,check_in,check_out')
-      .eq('worker_id', worker.id)
-      .gte('date', `${kpiYear}-01-01`)
-      .lte('date', `${kpiYear}-12-31`)
-      .not('check_in', 'is', null)
-      .not('check_out', 'is', null)
-      .then(({ data }) => {
-        if (cancelled) return
-        setYearSheets(data || [])
-        setLoadingYear(false)
-      })
+    fetchYearSheets([worker.id], kpiYear)
+      .catch(() => [])
+      .then(rows => { if (!cancelled) setYearSheets(rows) })
     return () => { cancelled = true }
-  }, [viewMode, worker.id, kpiYear, yearSheets])
+  }, [worker.id, kpiYear])
 
   const workerSessions = todayArrivals.filter(s => s.worker_id === worker.id)
   let totalMs = 0
@@ -759,55 +747,9 @@ function WorkerDetailModal({ worker, onClose, todayArrivals, monthlySheets, holi
     totalMs += out - new Date(s.check_in).getTime()
   })
 
-  // Monthly (daily granularity) series — axis label is a short date, tooltip/table get the full date
-  const daysInMonth = new Date(kpiYear, kpiMonth + 1, 0).getDate()
-  const actualByDay = {}
-  monthlySheets.forEach(s => {
-    if (s.worker_id !== worker.id || !s.check_out) return
-    const hours = (new Date(s.check_out).getTime() - new Date(s.check_in).getTime()) / 3600000
-    if (hours > 12) return
-    const day = s.date ? parseInt(s.date.slice(8, 10), 10) : new Date(s.check_in).getDate()
-    actualByDay[day] = (actualByDay[day] || 0) + hours
+  const points = yearSheets && buildMonthlyPoints({
+    sheets: yearSheets, targets, holidays: effHolidays, year: kpiYear, currentMonth: kpiMonth,
   })
-  const monthlySeries = []
-  for (let d = 1; d <= daysInMonth; d++) {
-    const dow = new Date(kpiYear, kpiMonth, d).getDay()
-    const dateStr = `${kpiYear}-${String(kpiMonth + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`
-    const isWorkingDay = dow < 5 && !effHolidays.has(dateStr)
-    const dateObj = new Date(kpiYear, kpiMonth, d)
-    monthlySeries.push({
-      label: `${d}/${kpiMonth + 1}`,
-      fullLabel: new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'long' }).format(dateObj),
-      target: isWorkingDay ? HOURS_PER_WORKDAY : 0,
-      actual: actualByDay[d] || 0,
-    })
-  }
-
-  // Yearly (monthly granularity) series
-  let yearlySeries = []
-  if (yearSheets) {
-    const actualByMonth = {}
-    yearSheets.forEach(s => {
-      if (!s.check_out) return
-      const hours = (new Date(s.check_out).getTime() - new Date(s.check_in).getTime()) / 3600000
-      if (hours > 12) return
-      const m = s.date ? parseInt(s.date.slice(5, 7), 10) - 1 : new Date(s.check_in).getMonth()
-      actualByMonth[m] = (actualByMonth[m] || 0) + hours
-    })
-    for (let m = 0; m < 12; m++) {
-      const workDays = countWorkingDays(kpiYear, m, null, effHolidays)
-      const dateObj = new Date(kpiYear, m, 1)
-      yearlySeries.push({
-        label: new Intl.DateTimeFormat(locale, { month: 'short' }).format(dateObj),
-        fullLabel: new Intl.DateTimeFormat(locale, { month: 'long', year: 'numeric' }).format(dateObj),
-        target: workDays * HOURS_PER_WORKDAY,
-        actual: actualByMonth[m] || 0,
-      })
-    }
-  }
-
-  const series = viewMode === 'year' ? yearlySeries : monthlySeries
-  const unitLabel = viewMode === 'year' ? t('chart.perMonth') : t('chart.perDay')
 
   return (
     <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.55)', backdropFilter: 'blur(5px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 50, padding: 16 }}>
@@ -829,20 +771,10 @@ function WorkerDetailModal({ worker, onClose, todayArrivals, monthlySheets, holi
             <svg width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24"><path d="M6 18L18 6M6 6l12 12" /></svg>
           </button>
         </div>
-        {/* Target vs actual chart */}
+        {/* Monthly hours chart */}
         <div style={{ padding: '16px 22px', borderBottom: `1px solid ${C.border}`, flexShrink: 0 }}>
-          <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 12 }}>
-            <SegmentedToggle
-              value={viewMode}
-              onChange={setViewMode}
-              options={[{ value: 'month', label: t('chart.monthly') }, { value: 'year', label: t('chart.yearly') }]}
-            />
-          </div>
-          {viewMode === 'year' && loadingYear ? (
-            <p style={{ padding: '24px 0', textAlign: 'center', color: C.textDim, fontSize: 13 }}>{t('chart.loading')}</p>
-          ) : (
-            <DualLineChart series={series} unitLabel={unitLabel} viewKey={viewMode} />
-          )}
+          <p style={{ fontSize: 14, fontWeight: 700, color: C.textPrimary, marginBottom: 12 }}>{t('chart.title')}</p>
+          <MonthlyHoursChart points={points} />
         </div>
         {/* Holiday work exceptions — this worker is authorized to work through a given holiday */}
         <div style={{ padding: '14px 22px', borderBottom: `1px solid ${C.border}`, flexShrink: 0 }}>
@@ -934,34 +866,23 @@ function WorkerDetailModal({ worker, onClose, todayArrivals, monthlySheets, holi
 
 // ── TEAM CHART MODAL ─────────────────────────────────────────────────────────
 
-function TeamChartModal({ onClose, viewMode, onViewModeChange, series, unitLabel, loadingYear }) {
+function TeamChartModal({ onClose, points }) {
   const { t, dir } = useLanguage()
   return (
     <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.55)', backdropFilter: 'blur(5px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 50, padding: 16 }}>
       <div dir={dir} style={{ background: C.surface, border: `1px solid ${C.border}`, borderRadius: 18, width: '100%', maxWidth: 660, display: 'flex', flexDirection: 'column', boxShadow: '0 16px 48px rgba(0,0,0,0.18), 0 2px 8px rgba(0,0,0,0.08)', animation: 'stModalIn 0.25s cubic-bezier(0.22,1,0.36,1) both' }}>
         {/* Header */}
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '18px 22px', borderBottom: `1px solid ${C.border}`, flexShrink: 0 }}>
-          <p style={{ fontSize: 16, fontWeight: 700, color: C.textPrimary, letterSpacing: '-0.01em' }}>{t('kpi.teamPresence')}</p>
+          <p style={{ fontSize: 16, fontWeight: 700, color: C.textPrimary, letterSpacing: '-0.01em' }}>{t('kpi.teamPresence')} — {t('chart.title')}</p>
           <button onClick={onClose} style={{ background: 'none', border: 'none', cursor: 'pointer', color: C.textDim, display: 'flex', padding: 6, borderRadius: 8, transition: 'background 0.15s, color 0.15s' }}
             onMouseEnter={e => { e.currentTarget.style.color = C.textPrimary; e.currentTarget.style.background = C.bg }}
             onMouseLeave={e => { e.currentTarget.style.color = C.textDim; e.currentTarget.style.background = 'transparent' }}>
             <svg width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24"><path d="M6 18L18 6M6 6l12 12" /></svg>
           </button>
         </div>
-        {/* Target vs actual chart */}
+        {/* Monthly hours chart: average per worker */}
         <div style={{ padding: '16px 22px' }}>
-          <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 12 }}>
-            <SegmentedToggle
-              value={viewMode}
-              onChange={onViewModeChange}
-              options={[{ value: 'month', label: t('chart.monthly') }, { value: 'year', label: t('chart.yearly') }]}
-            />
-          </div>
-          {viewMode === 'year' && loadingYear ? (
-            <p style={{ padding: '24px 0', textAlign: 'center', color: C.textDim, fontSize: 13 }}>{t('chart.loading')}</p>
-          ) : (
-            <DualLineChart series={series} unitLabel={unitLabel} viewKey={viewMode} />
-          )}
+          <MonthlyHoursChart points={points} average />
         </div>
       </div>
     </div>
@@ -970,8 +891,8 @@ function TeamChartModal({ onClose, viewMode, onViewModeChange, series, unitLabel
 
 // ── DASHBOARD TAB ─────────────────────────────────────────────────────────────
 
-function DashboardTab({ workers, projects }) {
-  const { t, dir, lang } = useLanguage()
+function DashboardTab({ workers, projects, supervisorId }) {
+  const { t, dir } = useLanguage()
   const isMobile = useIsMobile()
   const [activeSessions,   setActiveSessions]   = useState([])
   const [todayArrivals,    setTodayArrivals]     = useState([])
@@ -979,9 +900,9 @@ function DashboardTab({ workers, projects }) {
   const [now,              setNow]               = useState(Date.now())
   const [selectedWorker,   setSelectedWorker]    = useState(null)
   const [holidays, setHolidays] = useState(new Set())
-  const [teamViewMode, setTeamViewMode] = useState('month')
   const [teamYearSheets, setTeamYearSheets] = useState(null)
-  const [loadingTeamYear, setLoadingTeamYear] = useState(false)
+  const [targets, setTargets] = useState({})
+  const [targetSaveFailed, setTargetSaveFailed] = useState(false)
   const [showTeamChart, setShowTeamChart] = useState(false)
   const [showHolidays, setShowHolidays] = useState(false)
   const nowForInit = new Date()
@@ -1036,24 +957,32 @@ function DashboardTab({ workers, projects }) {
   }, [teamWorkerIds])
   useEffect(() => { reloadWorkerExceptions() }, [reloadWorkerExceptions])
   useEffect(() => {
-    if (teamViewMode !== 'year' || teamYearSheets != null || workers.length === 0) return
+    if (!showTeamChart) return
     let cancelled = false
-    setLoadingTeamYear(true)
-    const year = new Date().getFullYear()
-    supabase.from('timesheets')
-      .select('worker_id,date,check_in,check_out')
-      .in('worker_id', workers.map(w => w.id))
-      .gte('date', `${year}-01-01`)
-      .lte('date', `${year}-12-31`)
-      .not('check_in', 'is', null)
-      .not('check_out', 'is', null)
-      .then(({ data }) => {
-        if (cancelled) return
-        setTeamYearSheets(data || [])
-        setLoadingTeamYear(false)
-      })
+    setTeamYearSheets(null)
+    fetchYearSheets(workers.map(w => w.id), new Date().getFullYear())
+      .catch(() => [])
+      .then(rows => { if (!cancelled) setTeamYearSheets(rows) })
     return () => { cancelled = true }
-  }, [teamViewMode, teamWorkerIds, teamYearSheets])
+  }, [showTeamChart, teamWorkerIds])
+
+  // Monthly targets are shared through the database so workers see them too.
+  useEffect(() => {
+    if (!supervisorId) return
+    let cancelled = false
+    const d = new Date()
+    fetchSupervisorTargets(supervisorId, d.getFullYear()).then(map => {
+      if (cancelled) return
+      setTargets(map)
+      const cur = map[d.getMonth()]
+      if (!cur) return
+      setMonthlyTargetOverride(cur.target_hours)
+      setTargetInput(cur.target_hours != null ? String(cur.target_hours) : '')
+      setWorkingDaysOverride(cur.working_days)
+      setWorkingDaysInput(cur.working_days != null ? String(cur.working_days) : '')
+    })
+    return () => { cancelled = true }
+  }, [supervisorId])
 
   // Deduplicate arrivals: keep earliest check_in per worker
   const seen = {}
@@ -1098,54 +1027,20 @@ function DashboardTab({ workers, projects }) {
     ? Math.round(elapsedWorkingDays / totalWorkingDays * 100)
     : 0
 
-  // Team-wide יעד vs ביצוע series (same shape as the per-worker chart, aggregated over the whole team)
-  const locale = { he: 'he-IL', en: 'en-US', ru: 'ru-RU' }[lang] || 'en-US'
-  const teamSize = workers.length
-  const daysInMonthTeam = new Date(kpiYear, kpiMonth + 1, 0).getDate()
-  const teamActualByDay = {}
-  monthlySheets.forEach(s => {
-    if (!s.check_out) return
-    const hours = (new Date(s.check_out).getTime() - new Date(s.check_in).getTime()) / 3600000
-    if (hours > 12) return
-    const day = s.date ? parseInt(s.date.slice(8, 10), 10) : new Date(s.check_in).getDate()
-    teamActualByDay[day] = (teamActualByDay[day] || 0) + hours
+  const teamPoints = teamYearSheets && buildMonthlyPoints({
+    sheets: teamYearSheets, targets, holidays, year: kpiYear, currentMonth: kpiMonth, people: workers.length,
   })
-  const teamMonthlySeries = []
-  for (let d = 1; d <= daysInMonthTeam; d++) {
-    const dow = new Date(kpiYear, kpiMonth, d).getDay()
-    const dateStr = `${kpiYear}-${String(kpiMonth + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`
-    const isWorkingDay = dow < 5 && !holidays.has(dateStr)
-    const dateObj = new Date(kpiYear, kpiMonth, d)
-    teamMonthlySeries.push({
-      label: `${d}/${kpiMonth + 1}`,
-      fullLabel: new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'long' }).format(dateObj),
-      target: isWorkingDay ? teamSize * HOURS_PER_WORKDAY : 0,
-      actual: teamActualByDay[d] || 0,
-    })
+
+  async function saveTargets(target_hours, working_days) {
+    setMonthlyTargetOverride(target_hours)
+    setTargetInput(target_hours != null ? String(target_hours) : '')
+    setWorkingDaysOverride(working_days)
+    setWorkingDaysInput(working_days != null ? String(working_days) : '')
+    if (target_hours === monthlyTargetOverride && working_days === workingDaysOverride) return
+    const next = { target_hours, working_days }
+    setTargets(prev => ({ ...prev, [kpiMonth]: next }))
+    setTargetSaveFailed(!(await saveSupervisorTarget(supervisorId, kpiYear, kpiMonth, next)))
   }
-  let teamYearlySeries = []
-  if (teamYearSheets) {
-    const teamActualByMonth = {}
-    teamYearSheets.forEach(s => {
-      if (!s.check_out) return
-      const hours = (new Date(s.check_out).getTime() - new Date(s.check_in).getTime()) / 3600000
-      if (hours > 12) return
-      const m = s.date ? parseInt(s.date.slice(5, 7), 10) - 1 : new Date(s.check_in).getMonth()
-      teamActualByMonth[m] = (teamActualByMonth[m] || 0) + hours
-    })
-    for (let m = 0; m < 12; m++) {
-      const workDays = countWorkingDays(kpiYear, m, null, holidays)
-      const dateObj = new Date(kpiYear, m, 1)
-      teamYearlySeries.push({
-        label: new Intl.DateTimeFormat(locale, { month: 'short' }).format(dateObj),
-        fullLabel: new Intl.DateTimeFormat(locale, { month: 'long', year: 'numeric' }).format(dateObj),
-        target: teamSize * workDays * HOURS_PER_WORKDAY,
-        actual: teamActualByMonth[m] || 0,
-      })
-    }
-  }
-  const teamSeries = teamViewMode === 'year' ? teamYearlySeries : teamMonthlySeries
-  const teamUnitLabel = teamViewMode === 'year' ? t('chart.perMonth') : t('chart.perDay')
 
   return (
     <>
@@ -1154,7 +1049,7 @@ function DashboardTab({ workers, projects }) {
         worker={selectedWorker}
         onClose={() => setSelectedWorker(null)}
         todayArrivals={todayArrivals}
-        monthlySheets={monthlySheets}
+        targets={targets}
         holidays={holidays}
         exceptionDates={workerExceptions[selectedWorker.id] || new Set()}
         onExceptionsChanged={reloadWorkerExceptions}
@@ -1167,11 +1062,7 @@ function DashboardTab({ workers, projects }) {
     {showTeamChart && (
       <TeamChartModal
         onClose={() => setShowTeamChart(false)}
-        viewMode={teamViewMode}
-        onViewModeChange={setTeamViewMode}
-        series={teamSeries}
-        unitLabel={teamUnitLabel}
-        loadingYear={loadingTeamYear}
+        points={teamPoints}
       />
     )}
     {showHolidays && <HolidaysListModal onClose={() => setShowHolidays(false)} />}
@@ -1250,24 +1141,13 @@ function DashboardTab({ workers, projects }) {
               onChange={e => setTargetInput(sanitizeDecimalInput(e.target.value))}
               onBlur={() => {
                 const val = parseFloat(targetInput)
-                if (!isNaN(val) && val > 0) {
-                  setMonthlyTargetOverride(val)
-                  localStorage.setItem(monthlyTargetKey(kpiYear, kpiMonth), String(val))
-                } else {
-                  setMonthlyTargetOverride(null)
-                  setTargetInput('')
-                  localStorage.removeItem(monthlyTargetKey(kpiYear, kpiMonth))
-                }
+                saveTargets(val > 0 && val <= 744 ? val : null, workingDaysOverride)
               }}
               style={{ width: 64, padding: '5px 8px', borderRadius: 6, border: `1px solid ${monthlyTargetOverride != null ? C.accent : C.border}`, background: C.bg, color: C.textPrimary, fontFamily: 'inherit', fontSize: 13, outline: 'none' }}
             />
             {monthlyTargetOverride != null && (
               <button
-                onClick={() => {
-                  setMonthlyTargetOverride(null)
-                  setTargetInput('')
-                  localStorage.removeItem(monthlyTargetKey(kpiYear, kpiMonth))
-                }}
+                onClick={() => saveTargets(null, workingDaysOverride)}
                 title="Reset to auto"
                 style={{ background: 'none', border: 'none', cursor: 'pointer', color: C.textDim, fontSize: 16, lineHeight: 1, padding: 2 }}
               >×</button>
@@ -1286,24 +1166,13 @@ function DashboardTab({ workers, projects }) {
               onChange={e => setWorkingDaysInput(e.target.value)}
               onBlur={() => {
                 const val = parseInt(workingDaysInput, 10)
-                if (!isNaN(val) && val > 0) {
-                  setWorkingDaysOverride(val)
-                  localStorage.setItem(workingDaysKey(kpiYear, kpiMonth), String(val))
-                } else {
-                  setWorkingDaysOverride(null)
-                  setWorkingDaysInput('')
-                  localStorage.removeItem(workingDaysKey(kpiYear, kpiMonth))
-                }
+                saveTargets(monthlyTargetOverride, val > 0 && val <= 31 ? val : null)
               }}
               style={{ width: 64, padding: '5px 8px', borderRadius: 6, border: `1px solid ${workingDaysOverride != null ? C.accent : C.border}`, background: C.bg, color: C.textPrimary, fontFamily: 'inherit', fontSize: 13, outline: 'none' }}
             />
             {workingDaysOverride != null && (
               <button
-                onClick={() => {
-                  setWorkingDaysOverride(null)
-                  setWorkingDaysInput('')
-                  localStorage.removeItem(workingDaysKey(kpiYear, kpiMonth))
-                }}
+                onClick={() => saveTargets(monthlyTargetOverride, null)}
                 title="Reset to auto"
                 style={{ background: 'none', border: 'none', cursor: 'pointer', color: C.textDim, fontSize: 16, lineHeight: 1, padding: 2 }}
               >×</button>
@@ -1314,6 +1183,10 @@ function DashboardTab({ workers, projects }) {
           </div>
         </div>
       </div>
+
+      {targetSaveFailed && (
+        <p role="alert" style={{ fontSize: 12.5, fontWeight: 500, color: C.redText, flexShrink: 0 }}>{t('kpi.targetNotShared')}</p>
+      )}
 
       {/* Two panels */}
       <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: 16, ...(isMobile ? {} : { flex: 1, minHeight: 0 }) }}>
@@ -2552,7 +2425,7 @@ function ExportTab({ workers, projects }) {
       'Project Name':   project?.name || '',
       'Step':           row.project_codes?.code || '',
       'Location':       row.location_status_in || '',
-      'Anomaly':        getAnomaly(row),
+      'שגוי':           getAnomaly(row) === 'ANOMALY' ? 'שגוי' : getAnomaly(row),
     }
   }
 
@@ -2777,7 +2650,7 @@ export default function SupervisorPage() {
 
   return (
     <AppLayout role="supervisor" tabs={TABS} activeTab={tab} onTabChange={setTab}>
-      {tab === 'dashboard'  && <DashboardTab  workers={workers} projects={projects} />}
+      {tab === 'dashboard'  && <DashboardTab  workers={workers} projects={projects} supervisorId={profile.id} />}
       {tab === 'timesheets' && <TimesheetsTab workers={workers} projects={projects} workerProjectIds={workerProjectIds} />}
       {tab === 'team'       && <TeamTab       workers={workers} projects={projects} onRefresh={fetchWorkers} supervisorId={profile.id} />}
       {tab === 'projects'   && <ProjectsTab   projects={projects} onRefresh={fetchProjects} />}
