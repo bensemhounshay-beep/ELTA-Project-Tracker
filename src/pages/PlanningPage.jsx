@@ -1,5 +1,18 @@
 import { useState, useEffect, useCallback } from 'react'
-import { fetchConfirmedHolidays, countWorkingDays, workingDaysKey } from '../lib/holidays'
+import { fetchConfirmedHolidays, countWorkingDays, HOURS_PER_WORKDAY } from '../lib/holidays'
+
+// Planning's own overrides, per month. Separate from the supervisor's keys,
+// which are uploaded to monthly_targets when a supervisor uses the same browser.
+const planTargetKey      = (year, month0) => `plan_monthly_target_${year}_${month0}`
+const planWorkingDaysKey = (year, month0) => `plan_working_days_${year}_${month0}`
+
+// Hours expected in a month: manual override, else working days × 8.5h.
+function monthTargetHours(year, month0, holidays) {
+  const target = parseFloat(localStorage.getItem(planTargetKey(year, month0)))
+  if (target > 0) return target
+  const days = parseInt(localStorage.getItem(planWorkingDaysKey(year, month0)), 10)
+  return (days > 0 ? days : countWorkingDays(year, month0, null, holidays)) * HOURS_PER_WORKDAY
+}
 import { useAuth } from '../context/AuthContext'
 import { useLanguage } from '../context/LanguageContext'
 import { supabase } from '../lib/supabase'
@@ -145,22 +158,20 @@ function DashboardTab({ workers, projects }) {
   const [monthlySheets,    setMonthlySheets]     = useState([])
   const [now,              setNow]               = useState(Date.now())
   const [selectedWorker,   setSelectedWorker]    = useState(null)
-  const [monthlyTarget,    setMonthlyTarget]     = useState(() => {
-    const s = localStorage.getItem('kpi_monthly_target')
-    return s ? parseInt(s, 10) : 180
-  })
-  const [targetInput, setTargetInput] = useState(() => {
-    const s = localStorage.getItem('kpi_monthly_target')
-    return s || '180'
-  })
   const nowForInit = new Date()
+  // null = automatic (working days × 8.5h)
+  const [monthlyTargetOverride, setMonthlyTargetOverride] = useState(() => {
+    const v = parseFloat(localStorage.getItem(planTargetKey(nowForInit.getFullYear(), nowForInit.getMonth())))
+    return v > 0 ? v : null
+  })
+  const [targetInput, setTargetInput] = useState(() => monthlyTargetOverride != null ? String(monthlyTargetOverride) : '')
   const [holidays, setHolidays] = useState(new Set())
   const [workingDaysOverride, setWorkingDaysOverride] = useState(() => {
-    const v = localStorage.getItem(workingDaysKey(nowForInit.getFullYear(), nowForInit.getMonth()))
+    const v = localStorage.getItem(planWorkingDaysKey(nowForInit.getFullYear(), nowForInit.getMonth()))
     return v ? parseInt(v, 10) : null
   })
   const [workingDaysInput, setWorkingDaysInput] = useState(() => {
-    const v = localStorage.getItem(workingDaysKey(nowForInit.getFullYear(), nowForInit.getMonth()))
+    const v = localStorage.getItem(planWorkingDaysKey(nowForInit.getFullYear(), nowForInit.getMonth()))
     return v || ''
   })
 
@@ -206,6 +217,14 @@ function DashboardTab({ workers, projects }) {
   const elapsedWorkingDays = workingDaysOverride != null
     ? Math.min(autoElapsedWorkingDays, workingDaysOverride)
     : autoElapsedWorkingDays
+  const autoMonthlyTarget = totalWorkingDays * HOURS_PER_WORKDAY
+  const monthlyTarget     = monthlyTargetOverride ?? autoMonthlyTarget
+  function saveTarget(val) {
+    setMonthlyTargetOverride(val)
+    setTargetInput(val != null ? String(val) : '')
+    if (val != null) localStorage.setItem(planTargetKey(kpiYear, kpiMonth), String(val))
+    else localStorage.removeItem(planTargetKey(kpiYear, kpiMonth))
+  }
   const workerActualHours = {}
   monthlySheets.forEach(s => {
     if (!s.check_out) return
@@ -326,19 +345,25 @@ function DashboardTab({ workers, projects }) {
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <label style={{ fontSize: 12, color: C.textMuted, fontWeight: 500, whiteSpace: 'nowrap' }}>{t('kpi.monthlyTarget')}</label>
               <input
-                type="number" min="1" value={targetInput}
+                type="number" min="1" max="744" step="0.5"
+                placeholder={String(autoMonthlyTarget)}
+                value={targetInput}
                 onChange={e => setTargetInput(e.target.value)}
                 onBlur={() => {
-                  const val = parseInt(targetInput, 10)
-                  if (!isNaN(val) && val > 0) {
-                    setMonthlyTarget(val)
-                    localStorage.setItem('kpi_monthly_target', String(val))
-                  } else {
-                    setTargetInput(String(monthlyTarget))
-                  }
+                  const val = parseFloat(targetInput)
+                  saveTarget(val > 0 && val <= 744 ? val : null)
                 }}
-                style={{ width: 64, padding: '5px 8px', borderRadius: 6, border: `1px solid ${C.border}`, background: C.bg, color: C.textPrimary, fontFamily: 'inherit', fontSize: 13, outline: 'none' }}
+                style={{ width: 72, padding: '5px 8px', borderRadius: 6, border: `1px solid ${monthlyTargetOverride != null ? C.accent : C.border}`, background: C.bg, color: C.textPrimary, fontFamily: 'inherit', fontSize: 13, outline: 'none' }}
               />
+              {monthlyTargetOverride != null ? (
+                <button
+                  onClick={() => saveTarget(null)}
+                  title="Reset to auto"
+                  style={{ background: 'none', border: 'none', cursor: 'pointer', color: C.textDim, fontSize: 16, lineHeight: 1, padding: 2 }}
+                >×</button>
+              ) : (
+                <span style={{ fontSize: 11, color: C.textDim, whiteSpace: 'nowrap' }}>auto</span>
+              )}
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <label style={{ fontSize: 12, color: C.textMuted, fontWeight: 500, whiteSpace: 'nowrap' }}>{t('kpi.workingDaysTarget')}</label>
@@ -351,11 +376,11 @@ function DashboardTab({ workers, projects }) {
                   const val = parseInt(workingDaysInput, 10)
                   if (!isNaN(val) && val > 0) {
                     setWorkingDaysOverride(val)
-                    localStorage.setItem(workingDaysKey(kpiYear, kpiMonth), String(val))
+                    localStorage.setItem(planWorkingDaysKey(kpiYear, kpiMonth), String(val))
                   } else {
                     setWorkingDaysOverride(null)
                     setWorkingDaysInput('')
-                    localStorage.removeItem(workingDaysKey(kpiYear, kpiMonth))
+                    localStorage.removeItem(planWorkingDaysKey(kpiYear, kpiMonth))
                   }
                 }}
                 style={{ width: 64, padding: '5px 8px', borderRadius: 6, border: `1px solid ${workingDaysOverride != null ? C.accent : C.border}`, background: C.bg, color: C.textPrimary, fontFamily: 'inherit', fontSize: 13, outline: 'none' }}
@@ -365,7 +390,7 @@ function DashboardTab({ workers, projects }) {
                   onClick={() => {
                     setWorkingDaysOverride(null)
                     setWorkingDaysInput('')
-                    localStorage.removeItem(workingDaysKey(kpiYear, kpiMonth))
+                    localStorage.removeItem(planWorkingDaysKey(kpiYear, kpiMonth))
                   }}
                   title="Reset to auto"
                   style={{ background: 'none', border: 'none', cursor: 'pointer', color: C.textDim, fontSize: 16, lineHeight: 1, padding: 2 }}
@@ -727,11 +752,22 @@ function ExportTab({ workers, projects }) {
   const [year, setYear]               = useState(nowD.getFullYear())
   const [exporting, setExporting]     = useState(false)
   const [expectedHours, setExpectedHours] = useState('')
+  const [holidays, setHolidays]       = useState(new Set())
   const months = t('export.months')
   const years = []
   for (let y = 2024; y <= nowD.getFullYear() + 1; y++) years.push(y)
 
   const workerIds = workers.map(w => w.id)
+
+  useEffect(() => { fetchConfirmedHolidays(year).then(setHolidays) }, [year])
+
+  // Same default as the dashboard: working days in the period × 8.5h.
+  useEffect(() => {
+    let total = 0
+    if (mode === 'monthly') total = monthTargetHours(year, month - 1, holidays)
+    else for (let m0 = 0; m0 < 12; m0++) total += monthTargetHours(year, m0, holidays)
+    setExpectedHours(String(Math.round(total * 10) / 10))
+  }, [mode, month, year, holidays])
 
   function buildRow(row) {
     const worker  = workers.find(w => w.id === row.worker_id)
