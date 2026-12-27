@@ -771,94 +771,97 @@ function WorkerDetailModal({ worker, onClose, todayArrivals, targets, holidays, 
             <svg width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24"><path d="M6 18L18 6M6 6l12 12" /></svg>
           </button>
         </div>
-        {/* Monthly hours chart */}
-        <div style={{ padding: '16px 22px', borderBottom: `1px solid ${C.border}`, flexShrink: 0 }}>
-          <p style={{ fontSize: 14, fontWeight: 700, color: C.textPrimary, marginBottom: 12 }}>{t('chart.title')}</p>
-          <MonthlyHoursChart points={points} />
-        </div>
-        {/* Holiday work exceptions — this worker is authorized to work through a given holiday */}
-        <div style={{ padding: '14px 22px', borderBottom: `1px solid ${C.border}`, flexShrink: 0 }}>
-          <p style={{ fontSize: 12.5, fontWeight: 600, color: C.textPrimary, marginBottom: 2 }}>{t('exceptions.title')}</p>
-          <p style={{ fontSize: 11, color: C.textDim, marginBottom: 10, lineHeight: 1.4 }}>{t('exceptions.hint')}</p>
-
-          {exceptions.length > 0 ? (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 10 }}>
-              {exceptions.map(ex => (
-                <div key={ex.id} style={{ display: 'flex', alignItems: 'center', gap: 8, background: C.bg, border: `1px solid ${C.border}`, borderRadius: 8, padding: '6px 10px' }}>
-                  <span style={{ fontSize: 12, fontFamily: 'ui-monospace, monospace', color: C.textPrimary, fontWeight: 600 }}>
-                    {new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'short', year: 'numeric' }).format(new Date(ex.date + 'T00:00'))}
-                  </span>
-                  {ex.note && <span style={{ fontSize: 12, color: C.textMuted, flex: 1 }}>{ex.note}</span>}
-                  <button onClick={() => handleRemoveException(ex.id)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: C.textDim, display: 'flex', padding: 2, marginInlineStart: 'auto' }}
-                    onMouseEnter={e => e.currentTarget.style.color = C.danger}
-                    onMouseLeave={e => e.currentTarget.style.color = C.textDim}>
-                    <svg width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24"><path d="M6 18L18 6M6 6l12 12" /></svg>
-                  </button>
-                </div>
-              ))}
+        {/* Everything below the header scrolls together, so no part gets squeezed out */}
+        <div style={{ overflowY: 'auto', flex: 1, minHeight: 0 }}>
+          {/* Today's check-ins / check-outs, always first */}
+          <div style={{ overflowX: 'auto' }}>
+            {workerSessions.length === 0 ? (
+              <p style={{ padding: '18px 20px', textAlign: 'center', color: C.textDim, fontSize: 14 }}>{t('dash.noTodayArrivals')}</p>
+            ) : (
+              <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+                <thead>
+                  <tr>
+                    {[t('table.project'), t('projTab.activityCode'), t('table.checkin'), t('table.checkout'), t('table.duration')].map(h => (
+                      <th key={h} style={thStyle}>{h}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {workerSessions.map(s => {
+                    const proj = projects.find(p => p.id === s.project_id)
+                    const isOngoing = !s.check_out
+                    const durMs = (isOngoing ? now : new Date(s.check_out).getTime()) - new Date(s.check_in).getTime()
+                    return (
+                      <tr key={s.id}>
+                        <td style={{ ...tdStyle, borderTop: `1px solid ${C.border}`, fontWeight: 500 }}>{proj?.name || '—'}</td>
+                        <td style={{ ...tdStyle, borderTop: `1px solid ${C.border}`, fontFamily: 'ui-monospace, monospace', fontSize: 12, color: C.accent }}>{s.project_codes?.code || '—'}</td>
+                        <td style={{ ...tdStyle, borderTop: `1px solid ${C.border}`, fontFamily: 'ui-monospace, monospace', color: C.textMuted }}>{formatTime(s.check_in)}</td>
+                        <td style={{ ...tdStyle, borderTop: `1px solid ${C.border}`, fontFamily: 'ui-monospace, monospace', color: isOngoing ? C.greenText : C.textMuted }}>
+                          {isOngoing ? <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}><span style={{ width: 6, height: 6, borderRadius: '50%', background: C.greenDot, animation: 'pulse 1.5s infinite' }} />{t('dash.ongoing')}</span> : formatTime(s.check_out)}
+                        </td>
+                        <td style={{ ...tdStyle, borderTop: `1px solid ${C.border}`, fontFamily: 'ui-monospace, monospace', color: C.accent }}>{formatElapsed(durMs)}</td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            )}
+          </div>
+          {/* Total */}
+          {workerSessions.length > 0 && (
+            <div style={{ borderTop: `1px solid ${C.border}`, padding: '10px 20px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <span style={{ fontSize: 13, fontWeight: 600, color: C.textMuted }}>{t('dash.totalTime')}</span>
+              <span style={{ fontFamily: 'ui-monospace, monospace', fontSize: 15, fontWeight: 700, color: C.accent }}>{formatElapsed(totalMs)}</span>
             </div>
-          ) : (
-            <p style={{ fontSize: 12, color: C.textDim, marginBottom: 10 }}>{t('exceptions.empty')}</p>
           )}
+          {/* Monthly hours chart */}
+          <div style={{ padding: '16px 22px', borderTop: `1px solid ${C.border}`, borderBottom: `1px solid ${C.border}` }}>
+            <p style={{ fontSize: 14, fontWeight: 700, color: C.textPrimary, marginBottom: 12 }}>{t('chart.title')}</p>
+            <MonthlyHoursChart points={points} />
+          </div>
+          {/* Holiday work exceptions — this worker is authorized to work through a given holiday */}
+          <div style={{ padding: '14px 22px' }}>
+            <p style={{ fontSize: 12.5, fontWeight: 600, color: C.textPrimary, marginBottom: 2 }}>{t('exceptions.title')}</p>
+            <p style={{ fontSize: 11, color: C.textDim, marginBottom: 10, lineHeight: 1.4 }}>{t('exceptions.hint')}</p>
 
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-            <div style={{ width: 150 }}>
-              <DatePicker value={newExDate} onChange={setNewExDate} />
+            {exceptions.length > 0 ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 10 }}>
+                {exceptions.map(ex => (
+                  <div key={ex.id} style={{ display: 'flex', alignItems: 'center', gap: 8, background: C.bg, border: `1px solid ${C.border}`, borderRadius: 8, padding: '6px 10px' }}>
+                    <span style={{ fontSize: 12, fontFamily: 'ui-monospace, monospace', color: C.textPrimary, fontWeight: 600 }}>
+                      {new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'short', year: 'numeric' }).format(new Date(ex.date + 'T00:00'))}
+                    </span>
+                    {ex.note && <span style={{ fontSize: 12, color: C.textMuted, flex: 1 }}>{ex.note}</span>}
+                    <button onClick={() => handleRemoveException(ex.id)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: C.textDim, display: 'flex', padding: 2, marginInlineStart: 'auto' }}
+                      onMouseEnter={e => e.currentTarget.style.color = C.danger}
+                      onMouseLeave={e => e.currentTarget.style.color = C.textDim}>
+                      <svg width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24"><path d="M6 18L18 6M6 6l12 12" /></svg>
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p style={{ fontSize: 12, color: C.textDim, marginBottom: 10 }}>{t('exceptions.empty')}</p>
+            )}
+
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <div style={{ width: 150 }}>
+                <DatePicker value={newExDate} onChange={setNewExDate} />
+              </div>
+              <input
+                value={newExNote}
+                onChange={e => setNewExNote(e.target.value)}
+                placeholder={t('exceptions.notePlaceholder')}
+                style={{ flex: 1, minWidth: 120, padding: '8px 10px', borderRadius: 7, border: `1px solid ${C.border}`, background: C.bg, color: C.textPrimary, fontFamily: 'inherit', fontSize: 13, outline: 'none' }}
+              />
+              <button
+                onClick={handleAddException}
+                disabled={savingEx}
+                style={{ background: C.accent, color: '#fff', border: 'none', borderRadius: 7, padding: '8px 16px', fontSize: 13, fontWeight: 600, cursor: savingEx ? 'default' : 'pointer', opacity: savingEx ? 0.6 : 1, fontFamily: 'inherit' }}
+              >{t('common.add')}</button>
             </div>
-            <input
-              value={newExNote}
-              onChange={e => setNewExNote(e.target.value)}
-              placeholder={t('exceptions.notePlaceholder')}
-              style={{ flex: 1, minWidth: 120, padding: '8px 10px', borderRadius: 7, border: `1px solid ${C.border}`, background: C.bg, color: C.textPrimary, fontFamily: 'inherit', fontSize: 13, outline: 'none' }}
-            />
-            <button
-              onClick={handleAddException}
-              disabled={savingEx}
-              style={{ background: C.accent, color: '#fff', border: 'none', borderRadius: 7, padding: '8px 16px', fontSize: 13, fontWeight: 600, cursor: savingEx ? 'default' : 'pointer', opacity: savingEx ? 0.6 : 1, fontFamily: 'inherit' }}
-            >{t('common.add')}</button>
           </div>
         </div>
-        {/* Sessions table */}
-        <div style={{ overflowY: 'auto', flex: 1 }}>
-          {workerSessions.length === 0 ? (
-            <p style={{ padding: '32px 20px', textAlign: 'center', color: C.textDim, fontSize: 14 }}>{t('dash.noTodayArrivals')}</p>
-          ) : (
-            <table style={{ width: '100%', borderCollapse: 'collapse' }}>
-              <thead style={{ position: 'sticky', top: 0, background: C.surface, zIndex: 1 }}>
-                <tr>
-                  {[t('table.project'), t('projTab.activityCode'), t('table.checkin'), t('table.checkout'), t('table.duration')].map(h => (
-                    <th key={h} style={thStyle}>{h}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {workerSessions.map(s => {
-                  const proj = projects.find(p => p.id === s.project_id)
-                  const isOngoing = !s.check_out
-                  const durMs = (isOngoing ? now : new Date(s.check_out).getTime()) - new Date(s.check_in).getTime()
-                  return (
-                    <tr key={s.id}>
-                      <td style={{ ...tdStyle, borderTop: `1px solid ${C.border}`, fontWeight: 500 }}>{proj?.name || '—'}</td>
-                      <td style={{ ...tdStyle, borderTop: `1px solid ${C.border}`, fontFamily: 'ui-monospace, monospace', fontSize: 12, color: C.accent }}>{s.project_codes?.code || '—'}</td>
-                      <td style={{ ...tdStyle, borderTop: `1px solid ${C.border}`, fontFamily: 'ui-monospace, monospace', color: C.textMuted }}>{formatTime(s.check_in)}</td>
-                      <td style={{ ...tdStyle, borderTop: `1px solid ${C.border}`, fontFamily: 'ui-monospace, monospace', color: isOngoing ? C.greenText : C.textMuted }}>
-                        {isOngoing ? <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}><span style={{ width: 6, height: 6, borderRadius: '50%', background: C.greenDot, animation: 'pulse 1.5s infinite' }} />{t('dash.ongoing')}</span> : formatTime(s.check_out)}
-                      </td>
-                      <td style={{ ...tdStyle, borderTop: `1px solid ${C.border}`, fontFamily: 'ui-monospace, monospace', color: C.accent }}>{formatElapsed(durMs)}</td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
-          )}
-        </div>
-        {/* Total */}
-        {workerSessions.length > 0 && (
-          <div style={{ borderTop: `1px solid ${C.border}`, padding: '12px 20px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexShrink: 0 }}>
-            <span style={{ fontSize: 13, fontWeight: 600, color: C.textMuted }}>{t('dash.totalTime')}</span>
-            <span style={{ fontFamily: 'ui-monospace, monospace', fontSize: 15, fontWeight: 700, color: C.accent }}>{formatElapsed(totalMs)}</span>
-          </div>
-        )}
       </div>
     </div>
   )
