@@ -10,6 +10,7 @@ const C = {
   textDim:     'oklch(0.55 0.03 245)',
   line:        '#1f45c4',
   target:      '#1a93a8',
+  targetDark:  '#0f6a7a',
   met:         '#2c8a2c',
   missed:      '#c8283c',
 }
@@ -80,6 +81,34 @@ export default function MonthlyHoursChart({ points, average }) {
     return `${joined ? 'L' : 'M'} ${x0.toFixed(1)} ${y(p.target).toFixed(1)} L ${x1.toFixed(1)} ${y(p.target).toFixed(1)}`
   }).join(' ')
 
+  // Keep the value clear of the lines: under a dip or a point below target.
+  const hoursLabelY = i => {
+    const p = points[i], prev = points[i - 1], next = points[i + 1]
+    const peak = (prev || next) && (!prev || prev.hours <= p.hours) && (!next || next.hours <= p.hours)
+    const dip = (prev || next) && (!prev || prev.hours > p.hours) && (!next || next.hours > p.hours)
+    return y(p.hours) + (dip || (!isMet(p) && !peak) ? 23 : -14)
+  }
+
+  // Target value of the hovered month, shown on its line: the spot closest to
+  // the line that hides neither the points nor their hours.
+  const TAG_W = 44, TAG_H = 19
+  const targetTag = i => {
+    const lineY = y(points[i].target)
+    const boxes = [i - 1, i, i + 1].filter(j => points[j]).flatMap(j => [
+      { l: x(j) - 7, r: x(j) + 7, t: y(points[j].hours) - 7, b: y(points[j].hours) + 7 },
+      { l: x(j) - 17, r: x(j) + 17, t: hoursLabelY(j) - 10, b: hoursLabelY(j) + 3 },
+    ])
+    const left = Math.min(Math.max(x(i) - TAG_W / 2, 2), W - TAG_W - 2)
+    const overlap = tagTop => boxes.reduce((sum, b) => sum
+      + Math.max(0, Math.min(left + TAG_W, b.r) - Math.max(left, b.l))
+      * Math.max(0, Math.min(tagTop + TAG_H, b.b) - Math.max(tagTop, b.t)), 0)
+    const tops = []
+    for (let d = 4; d <= 60; d += 4) tops.push(lineY - d - TAG_H, lineY + d)
+    const inside = tops.filter(v => v >= 1 && v + TAG_H <= H - padB + 14)
+    const best = inside.reduce((a, b) => (overlap(b) < overlap(a) ? b : a), inside[0])
+    return { left, top: best }
+  }
+
   const shortLabel = p => `${String(p.month + 1).padStart(2, '0')}.${String(p.year).slice(2)}`
   const longLabel = p => new Intl.DateTimeFormat(locale, { month: 'long', year: 'numeric' }).format(new Date(p.year, p.month, 1))
   const status = p => (isMet(p) ? t('chart.met') : p.inProgress ? t('chart.inProgress') : t('chart.missed'))
@@ -98,15 +127,11 @@ export default function MonthlyHoursChart({ points, average }) {
 
         <svg viewBox={`0 0 ${W} ${H}`} style={{ flex: 1, minWidth: 0, width: '100%', height: 'auto', display: 'block', direction: 'ltr' }} onMouseLeave={() => setPicked(null)}>
           <path d={targetPath} fill="none" stroke={C.target} strokeWidth="2" />
+          {picked != null && <path d={`M ${Math.max(6, x(selIdx) - halfStep)} ${y(sel.target)} H ${Math.min(W - 6, x(selIdx) + halfStep)}`} stroke={C.targetDark} strokeWidth="4" strokeLinecap="round" />}
           <path d={linePath} fill="none" stroke={C.line} strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round" />
           {points.map((p, i) => {
             const color = dotColor(p)
             const hollow = p.inProgress && !isMet(p)
-            // Keep the value clear of the lines: under a dip or a point below target.
-            const prev = points[i - 1], next = points[i + 1]
-            const peak = (prev || next) && (!prev || prev.hours <= p.hours) && (!next || next.hours <= p.hours)
-            const dip = (prev || next) && (!prev || prev.hours > p.hours) && (!next || next.hours > p.hours)
-            const below = dip || (!isMet(p) && !peak)
             return (
               <g key={p.month} role="button" tabIndex={0} aria-label={`${longLabel(p)}: ${fmt(p.hours)} / ${fmt(p.target)} ${t('chart.hourUnit')} — ${status(p)}`}
                 style={{ cursor: 'pointer', outline: 'none' }}
@@ -114,11 +139,20 @@ export default function MonthlyHoursChart({ points, average }) {
                 <rect x={x(i) - halfStep} y="0" width={halfStep * 2} height={H} fill="transparent" />
                 {!hollow && <circle cx={x(i)} cy={y(p.hours)} r="11" fill={color} opacity={i === selIdx ? 0.25 : isMet(p) ? 0 : 0.14} />}
                 <circle cx={x(i)} cy={y(p.hours)} r="6" fill={hollow ? 'white' : color} stroke={color} strokeWidth={hollow ? 2.5 : 0} />
-                <text x={x(i)} y={y(p.hours) + (below ? 23 : -14)} textAnchor="middle" fontSize="12" fontWeight="700" fill={C.textPrimary} stroke={C.surface} strokeWidth="4" paintOrder="stroke" fontFamily="inherit">{fmt(p.hours)}</text>
+                <text x={x(i)} y={hoursLabelY(i)} textAnchor="middle" fontSize="12" fontWeight="700" fill={C.textPrimary} stroke={C.surface} strokeWidth="4" paintOrder="stroke" fontFamily="inherit">{fmt(p.hours)}</text>
                 <text transform={`translate(${x(i) + 8} ${H - 34}) rotate(-45)`} textAnchor="end" fontSize="12.5" fontWeight={i === selIdx ? 700 : 500} fill={i === selIdx ? C.line : C.textMuted} fontFamily="inherit">{shortLabel(p)}</text>
               </g>
             )
           })}
+          {picked != null && (() => {
+            const tag = targetTag(selIdx)
+            return (
+              <g pointerEvents="none" data-target-tag>
+                <rect x={tag.left} y={tag.top} width={TAG_W} height={TAG_H} rx="5" fill={C.targetDark} />
+                <text x={tag.left + TAG_W / 2} y={tag.top + 14} textAnchor="middle" fontSize="12" fontWeight="700" fill="white" fontFamily="inherit">{fmt(sel.target)}</text>
+              </g>
+            )
+          })()}
         </svg>
       </div>
 
